@@ -254,7 +254,7 @@ async function all(build){let out=[],from=0;for(;;){const d=await q(build().rang
 /* ---------- state ---------- */
 let sb=null;
 const S={user:null,profile:null,perms:{x:[]},defaults:{},tab:"dash",cat:"",search:""};
-const C={rates:[],pending:[],unpriced:[],scope:{auto:true,workers:null},embCodes:[],saleCodes:[],jobTimes:[],materials:[],suppliers:[],workshops:[],products:[],workers:[],safes:[],customers:[],requests:[]};
+const C={professions:[],rates:[],pending:[],unpriced:[],scope:{auto:true,workers:null},embCodes:[],saleCodes:[],jobTimes:[],materials:[],suppliers:[],workshops:[],products:[],workers:[],safes:[],customers:[],requests:[]};
 const cache={jobs:{}};
 // الصلاحيات: v يرى، a يضيف، e يعدل، d يلغي/يحذف. والخاصة في x
 const can=(s,a="v")=>isAdmin()||(S.perms[s]||"").includes(a);
@@ -285,6 +285,7 @@ async function load(){
     q(sb.from("v_pending").select("*").eq("status","pending").order("created_at")).catch(()=>[]),
     q(sb.from("v_unpriced").select("*")).catch(()=>[]),
     q(sb.rpc("my_scope")).catch(()=>({auto:true,workers:null}))]);
+  C.professions=await q(sb.from("v_professions").select("*").order("name")).then(r=>r.map(x=>x.name)).catch(()=>[]);
 }
 
 /* ---------- boot & auth ---------- */
@@ -989,7 +990,7 @@ async function finishForm(job){
 /* ----- الصنايعية والموظفين ----- */
 V.workers=async()=>{
   const bal=await all(()=>sb.from("party_balances").select("*").order("id"));const b=id=>bal.find(x=>x.id===id)||{earned:0,paid:0,balance:0};
-  return `${sechead("الصنايعية والموظفين","المتبقي = المستحقات − السلف والمدفوعات. السالب يعني سلفة زائدة عليه",addBtn("newWorker","صنايعي / موظف"))}
+  return `${sechead("الصنايعية والموظفين","المتبقي = المستحقات − السلف والمدفوعات. السالب يعني سلفة زائدة عليه",`<div class="btns">${can("workers","a")||can("workers","d")?`<button class="btn" data-act="professions">المهن</button>`:""}${addBtn("newWorker","صنايعي / موظف")}</div>`)}
   ${table(["الاسم","الهاتف","الأقسام","المحاسبة",...(sp("wages")?[["المستحقات","amt"],["السلف والمدفوعات","amt"],["المتبقي له","amt"]]:[]),""],C.workers.map(w=>{const x=b(w.id);
     return `<tr><td><b>${esc(w.name)}</b>${w.active?"":` <span class="chip neg">موقوف</span>`}</td><td class="num">${esc(w.phone||"—")}</td><td class="wrap">${esc((w.departments||[w.department]).join("، "))}</td><td>${PAY[w.pay_system]}</td>${sp("wages")?`<td class="amt">${money(x.earned)}</td><td class="amt">${money(x.paid)}</td><td class="amt ${+x.balance<0?"neg":""}">${money(x.balance)}</td>`:""}
     <td><div class="btns">${sp("wages")?btn("account",w.id,"كشف حساب وعهدة"):""}${can("vouchers","a")?btn("payW",w.id,"سلفة / دفعة"):""}${can("workers","a")?btn("moneyW",w.id,"استحقاق / خصم"):""}${can("workers","e")?btn("editWorker",w.id,"تعديل"):""}${can("workers","d")?btn("delWorker",w.id,"حذف","danger"):""}</div></td></tr>`}))}`};
@@ -1000,7 +1001,8 @@ function workerForm(w){
     <label class="f">الاسم *<input id="n" value="${esc(w&&w.name||"")}"></label><label class="f">الهاتف<input id="ph" type="tel" value="${esc(w&&w.phone||"")}"></label>
     <label class="f">نظام المحاسبة<select id="pay">${options(Object.entries(PAY),w&&w.pay_system)}</select></label>
     ${w?`<label class="f">الحالة<select id="act">${options([["true","يعمل"],["false","موقوف"]],String(w.active))}</select></label>`:""}</div>
-    <h3>الأقسام</h3><div class="btns" style="gap:16px">${chk('id="allD"',"<b>كل الأقسام</b>",WDEPTS.every(d=>mine.includes(d)))}${DEPTS.map(d=>chk(`data-d="${d}"`,d,mine.includes(d))).join("")}</div>
+    <h3>الأقسام</h3><div class="btns" style="gap:16px">${chk('id="allD"',"<b>كل الأقسام</b>",WDEPTS.every(d=>mine.includes(d)))}<span class="btns" id="dList" style="gap:16px">${[...new Set([...DEPTS,...C.professions,...mine])].map(d=>chk(`data-d="${esc(d)}"`,esc(d),mine.includes(d))).join("")}</span></div>
+    <div class="filters"><input id="newProf" placeholder="مهنة جديدة، مثال: سائق" aria-label="مهنة جديدة"><button type="button" class="btn sm" id="addProf">+ إضافة مهنة</button></div>
     ${prices?`<h3>قائمة أسعار الأجور الخاصة به</h3><p class="sub">القص والخياطة: سعر القطعة لكل مكون. التطريز: سعر "ألف غرزة". الكي والتغليف: سعر "طقم"</p><div class="lines" id="rates"></div><div><button type="button" class="btn sm" id="addRate">+ سعر</button></div>
     <datalist id="rateItems">${[...new Set([...CUT_PARTS,...PIECES,"ألف غرزة","طقم"])].map(p=>`<option value="${p}">`).join("")}</datalist>`:""}
     <label class="f">ملاحظات<input id="notes" value="${esc(w&&w.notes||"")}"></label>${foot()}`,true);
@@ -1013,17 +1015,26 @@ function workerForm(w){
     const d=el.querySelector(".rd"),i=el.querySelector(".ri"),fix=()=>{if(fixed[d.value])i.value=fixed[d.value];else if(Object.values(fixed).includes(i.value))i.value="";i.readOnly=!!fixed[d.value]};
     d.onchange=fix;fix();el.querySelector("button").onclick=()=>el.remove();box.appendChild(el)};
   if(prices){C.rates.filter(r=>w&&r.worker_id===w.id).forEach(addRate);g("#addRate").onclick=()=>addRate()}
+  g("#addProf").onclick=async()=>{const name=g("#newProf").value.trim();g("#ferr").textContent="";
+    try{await q(sb.rpc("add_profession",{p_name:name}));C.professions.push(name);g("#dList").insertAdjacentHTML("beforeend",chk(`data-d="${esc(name)}"`,esc(name),true));g("#newProf").value=""}catch(e){g("#ferr").textContent=errMsg(e)}};
   g("#allD").onchange=()=>ds().forEach(c=>{if(WDEPTS.includes(c.dataset.d))c.checked=g("#allD").checked});
   let savedId=w&&w.id;
   onSaveClick(m,async()=>{
     const name=g("#n").value.trim(),departments=ds().filter(c=>c.checked).map(c=>c.dataset.d);
     if(!name)throw new Error("اكتب الاسم");if(!departments.length)throw new Error("اختر قسماً واحداً على الأقل");
     const rates=prices?[...box.children].map(el=>({dept:el.querySelector(".rd").value,item:el.querySelector(".ri").value.trim(),rate:el.querySelector(".rr").value})).filter(r=>r.item||r.rate!=="").map(r=>{if(!r.item||r.rate==="")throw new Error("أكمل المكون والسعر");return {...r,rate:+r.rate}}):null;
-    const row={name,phone:g("#ph").value.trim()||null,department:departments[0],departments,pay_system:g("#pay").value,notes:g("#notes").value.trim()||null,...(w?{active:g("#act").value==="true"}:{})};
+    const row={name,phone:g("#ph").value.trim()||null,department:departments.find(d=>DEPTS.includes(d))||"عمالة عامة",departments,pay_system:g("#pay").value,notes:g("#notes").value.trim()||null,...(w?{active:g("#act").value==="true"}:{})};
     // لا يتكرر الصنايعي لو فشل حفظ الأسعار وأعيد الضغط
     if(savedId)await saveRow("workers",savedId,row);else savedId=(await q(sb.from("workers").insert(row).select("id")))[0].id;
     if(rates)await q(sb.rpc("set_worker_rates",{p_worker:savedId,p_rates:rates}))});
 }
+function professionsForm(){
+  const m=modal(`${head("المهن")}<p class="sub">الأقسام الأساسية ثابتة: ${DEPTS.join("، ")}</p>
+    <div class="lines">${C.professions.map((p,i)=>`<div class="period-box btns" style="justify-content:space-between"><b>${esc(p)}</b>${can("workers","d")?btn("delProfession",i,"حذف","danger"):""}</div>`).join("")||`<p class="muted">لم تضف مهناً بعد</p>`}</div>
+    ${can("workers","a")?`<label class="f">مهنة جديدة<input id="pn"></label>${foot("إضافة المهنة")}`:""}`);
+  if(can("workers","a"))onSaveClick(m,async()=>{await q(sb.rpc("add_profession",{p_name:m.querySelector("#pn").value}));return professionsForm})}
+const delProfession=i=>{const name=C.professions[+i];confirmBox(`حذف مهنة "${name}"؟`,"لا تُحذف إن كانت مسجلة لصنايعي.",()=>q(sb.rpc("delete_profession",{p_name:name})))};
+
 // type = worker أو workshop
 const moneyForm=(type,id)=>formModal("حساب "+(type==="worker"?wkName(id):"ورشة "+wsName(id)),[{k:"kind",label:"نوع الحركة",type:"select",req:1,opts:Object.entries(MONEY).filter(([k])=>MANUAL.includes(k))},{k:"amount",label:"المبلغ",type:"number",req:1},{k:"date",label:"التاريخ",type:"date",req:1,def:today()},{k:"notes",label:"ملاحظات",type:"textarea"}],null,
   async o=>{if(!(o.amount>0))throw new Error("المبلغ يجب أن يكون أكبر من صفر");await saveRow("staff_money",null,{...o,[type+"_id"]:id})});
@@ -1491,6 +1502,7 @@ function paySettle(){const p=cache.pay,safes=safeOptions();
 
 /* ---------- actions ---------- */
 const A={
+  professions:professionsForm,delProfession,
   approveP:id=>confirmBox("اعتماد الإنتاج؟","سيدخل المخزن ويُحسب أجره للصنايعي.",()=>q(sb.rpc("decide_production",{p_id:id,p_approve:true,p_note:null}))),
   rejectP:id=>confirmBox("رفض الإنتاج المسجل؟","لن يدخل المخزن ولا حساب الصنايعي.",()=>q(sb.rpc("decide_production",{p_id:id,p_approve:false,p_note:null}))),
   setUnpriced:unpricedForm,payShow:()=>{S.pWorker=$("#prW").value;S.pFrom=$("#prFrom").value;S.pTo=$("#prTo").value;return draw()},paySettle,payPrint:()=>payPrintDialog(payReceipt(cache.pay,false)),
