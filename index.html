@@ -180,8 +180,34 @@ label.f{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mu
 .invoice dd{margin:0;text-align:left}
 .invoice .big{font-weight:700;font-size:1.15em;border-top:2px solid var(--ink);padding-top:4px}
 .invoice footer{display:flex;justify-content:space-between;margin-top:32px;font-size:.9em}
+.stock{display:flex;flex-direction:column;gap:10px}
+.stock>input{max-width:360px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,430px),1fr));gap:12px;align-items:start}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.card>header{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 14px;background:var(--accent-soft);color:var(--deep)}
+.card>header b{font-family:var(--f-display);font-size:20px}
+.card>header .total{margin-inline-start:auto;font-weight:600}
+.card .tbl-wrap{border:0;border-radius:0}
+/* الطباعة: ملصقات وإيصالات */
+.label{width:50mm;height:30mm;overflow:hidden;background:#fff;color:#000;direction:rtl;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:1mm 1.5mm;line-height:1.25;font-size:7.5pt;text-align:center;break-after:page}
+.label:last-child{break-after:auto}
+.label svg{width:100%;height:10mm;flex:none}
+.label .code{font-size:13pt;font-weight:700;direction:ltr;unicode-bidi:isolate}
+.label div{white-space:nowrap;overflow:hidden;max-width:100%}
+.preview{display:flex;justify-content:center;padding:10px;background:var(--surface2);border:1px dashed var(--line);border-radius:10px;overflow-x:auto}
+.preview .label{outline:1px solid #999;flex:none}
+.voucher{color:#000;background:#fff;direction:rtl;font-size:12px;line-height:1.6}
+.voucher h2{font-size:16px;text-align:center}
+.voucher table{width:100%;border-collapse:collapse;margin:6px 0;font-size:12px}
+.voucher th,.voucher td{border:1px solid #000;padding:3px 5px;text-align:right;white-space:normal;color:#000;background:#fff}
+.voucher .sign{display:flex;justify-content:space-between;gap:10px;margin-top:18px}
+.voucher .sign div{flex:1;border-top:1px solid #000;padding-top:26px;text-align:center}
+#printRoot{display:none}
 @media print{
-  .side,.mbar,.toast,.filters{display:none!important}
+  body.printing>*:not(#printRoot){display:none!important}
+  body.printing #printRoot{display:block}
+  body.printing{padding:0;margin:0}
+  .side,.mbar,.toast,.filters,.stock>input{display:none!important}
   .modal{min-height:0;background:#fff;color:#000}
   :root{--ink:#000;--muted:#444;--line:#bbb;--surface:#fff;--surface2:#fff;--bg:#fff}
   #app,.noprint{display:none!important}.scrim{position:static;background:none;padding:0}.modal{box-shadow:none;max-width:none;padding:0}
@@ -228,7 +254,7 @@ async function all(build){let out=[],from=0;for(;;){const d=await q(build().rang
 /* ---------- state ---------- */
 let sb=null;
 const S={user:null,profile:null,perms:{x:[]},defaults:{},tab:"dash",cat:"",search:""};
-const C={materials:[],suppliers:[],workshops:[],products:[],workers:[],safes:[],customers:[],requests:[]};
+const C={rates:[],pending:[],unpriced:[],scope:{auto:true,workers:null},embCodes:[],saleCodes:[],jobTimes:[],materials:[],suppliers:[],workshops:[],products:[],workers:[],safes:[],customers:[],requests:[]};
 const cache={jobs:{}};
 // الصلاحيات: v يرى، a يضيف، e يعدل، d يلغي/يحذف. والخاصة في x
 const can=(s,a="v")=>isAdmin()||(S.perms[s]||"").includes(a);
@@ -248,6 +274,17 @@ async function load(){
     all(()=>sb.from("v_safes").select("*").order("name").order("id")),
     all(()=>sb.from("v_customers").select("*").order("name").order("id")),
     all(()=>sb.from("v_transfer_requests").select("*").order("created_at",{ascending:false}).order("id"))]);
+  // قبل تشغيل update-12 تبقى القائمتان فارغتين ولا يتعطل شيء
+  [C.embCodes,C.saleCodes,C.jobTimes]=await Promise.all([
+    all(()=>sb.from("v_emb_codes").select("*").order("no",{ascending:false}).order("job_id")).catch(()=>[]),
+    all(()=>sb.from("v_sale_codes").select("*").order("product_id")).catch(()=>[]),
+    all(()=>sb.from("v_jobs").select("*").order("no")).catch(()=>[])]);
+  // قبل تشغيل update-13 تبقى فارغة
+  [C.rates,C.pending,C.unpriced,C.scope]=await Promise.all([
+    all(()=>sb.from("v_worker_rates").select("*").order("worker_id").order("dept").order("item")).catch(()=>[]),
+    q(sb.from("v_pending").select("*").eq("status","pending").order("created_at")).catch(()=>[]),
+    q(sb.from("v_unpriced").select("*")).catch(()=>[]),
+    q(sb.rpc("my_scope")).catch(()=>({auto:true,workers:null}))]);
 }
 
 /* ---------- boot & auth ---------- */
@@ -292,10 +329,10 @@ const MENU=[["",[["dash","لوحة التحكم"],["track","تتبع الأكو�
   ["التشغيل",[["orders","أوامر القص"],["embroidery","التطريز الداخلي"],["sewing","الخياطة والتقفيل"],["finishing","التشطيب النهائي"],["workshops","الورش الخارجية"]]],
   ["المبيعات",[["sales","فواتير المبيعات"],["returns","مرتجع المبيعات"],["customers","العملاء"],["goods","مخزن المنتج التام"],["pnl","الأرباح والخسائر"]]],
   ["الخزن والمالية",[["safes","الخزن"],["vouchers","سندات الصرف والقبض"],["transfers","التحويل بين الخزن"],["expenses","المصاريف والرواتب"],["dues","الشيكات والدفعات"]]],
-  ["العاملون",[["workers","الصنايعية والموظفين"]]],
+  ["العاملون",[["workers","الصنايعية والموظفين"],["approvals","اعتماد الإنتاج"],["payroll","قبض الصنايعية"]]],
   ["المخزن والمشتريات",[["materials","الخامات والمخزن"],["issues","خامات للورش"],["purchases","فواتير المشتريات"],["suppliers","الموردين"]]],
   ["الإدارة",[["users","المستخدمين"]]]];
-const shows=k=>["dash","track","users"].includes(k)?isAdmin():k==="pnl"?sp("cost"):can(k)||(k==="transfers"&&(C.safes.some(s=>s.mine)||C.requests.some(r=>r.can_decide)));
+const shows=k=>k==="approvals"?isAdmin()||sp("approve")||!C.scope.auto||C.pending.length>0||C.unpriced.length>0:k==="payroll"?sp("wages")&&can("vouchers","a"):["dash","track","users"].includes(k)?isAdmin():k==="pnl"?sp("cost"):can(k)||(k==="transfers"&&(C.safes.some(s=>s.mine)||C.requests.some(r=>r.can_decide)));
 const NAV=()=>MENU.map(([g,items])=>[g,items.filter(i=>shows(i[0]))]).filter(g=>g[1].length);
 const allowed=k=>NAV().some(g=>g[1].some(i=>i[0]===k));
 let seq=0;
@@ -306,7 +343,8 @@ async function draw(){const n=++seq,m=$("#main");if(!m)return;
   tabs();
   if(!m.innerHTML.trim())m.innerHTML=`<div class="loading">جاري التحميل…</div>`;
   try{await load();tabs();const wait=C.requests.filter(r=>r.status==="pending"&&r.can_decide).length;
-    const html=(wait&&S.tab!=="transfers"?`<div class="banner">تحويلات تنتظر الموافقة: <b class="num">${wait}</b> <button class="btn sm" data-act="tab" data-id="transfers">مراجعة</button></div>`:"")+await V[S.tab]();if(n===seq){m.innerHTML=html;if(S.tab==="materials")drawMaterials();if(S.tab==="track")await drawTrack()}}
+    const toDo=C.pending.filter(r=>r.can_decide).length;
+    const html=(S.tab!=="approvals"&&(toDo||C.unpriced.length)?`<div class="banner"><span>${toDo?`إنتاج ينتظر الاعتماد: <b class="num">${toDo}</b> `:""}${C.unpriced.length?`إنتاج بدون تسعير: <b class="num">${C.unpriced.length}</b>`:""}</span> <button class="btn sm" data-act="tab" data-id="approvals">مراجعة</button></div>`:"")+(wait&&S.tab!=="transfers"?`<div class="banner">تحويلات تنتظر الموافقة: <b class="num">${wait}</b> <button class="btn sm" data-act="tab" data-id="transfers">مراجعة</button></div>`:"")+await V[S.tab]();if(n===seq){m.innerHTML=html;if(S.tab==="materials")drawMaterials();if(S.tab==="track")await drawTrack()}}
   catch(e){if(n===seq)m.innerHTML=`<div class="banner">تعذر التحميل: ${esc(errMsg(e))} <button class="btn sm" data-act="reload">إعادة المحاولة</button></div>`}}
 
 // إغلاق القائمة المنسدلة عند الضغط خارجها
@@ -323,7 +361,7 @@ const head=t=>`<div class="modal-h"><h3>${t}</h3><button class="btn sm noprint" 
 const foot=(label="حفظ")=>`<div id="ferr" class="err"></div><div class="btns"><button class="btn primary" id="fsave">${label}</button><button class="btn" data-close>إلغاء</button></div>`;
 const options=(list,val)=>list.map(([v,t])=>`<option value="${esc(v)}" ${String(v)===String(val??"")?"selected":""}>${esc(t)}</option>`).join("");
 function onSaveClick(m,fn){m.querySelector("#fsave").onclick=async()=>{const b=m.querySelector("#fsave"),er=m.querySelector("#ferr");b.disabled=true;er.textContent="";
-  try{await fn();closeModal();toast("تم الحفظ");await draw()}catch(e){er.textContent=errMsg(e);b.disabled=false}}}
+  try{const next=await fn();closeModal();toast("تم الحفظ");await draw();if(typeof next==="function")await next()}catch(e){er.textContent=errMsg(e);b.disabled=false}}}
 function formModal(title,fields,values,onSave,after){
   const v=values||{};
   const fh=f=>{const val=v[f.k]??f.def??"";let inp;
@@ -541,23 +579,25 @@ function issueForm(workshop){
     <label class="f">ملاحظات<input id="notes" placeholder="مثال: تطريز 50 طقم"></label>${foot("صرف الخامات")}`,true);
   const g=s=>m.querySelector(s);const ed=linesEditor(m,false,()=>{});
   onSaveClick(m,async()=>{if(!g("#ws").value)throw new Error("اختر الورشة");
-    await q(sb.rpc("create_issue",{p_workshop:g("#ws").value,p_date:g("#date").value||null,p_notes:g("#notes").value.trim()||null,p_items:ed.items()}))});
+    const id=await q(sb.rpc("create_issue",{p_workshop:g("#ws").value,p_date:g("#date").value||null,p_notes:g("#notes").value.trim()||null,p_items:ed.items()}));
+    return ()=>issueVoucher(id)});
 }
 async function viewIssue(id){
   const [h,items]=await Promise.all([q(sb.from("issues").select("*").eq("id",id).maybeSingle()),q(sb.from("issue_items").select("*").eq("issue_id",id))]);
   modal(`${head("إذن صرف رقم "+h.no+(h.status==="cancelled"?" (ملغى)":""))}<p>الورشة: <b>${esc(byId(C.workshops,h.workshop_id).name)}</b> · التاريخ: ${dStr(h.date)}</p>
     ${table(["الخامة","الكمية"],items.map(i=>{const x=byId(C.materials,i.material_id);return `<tr><td class="wrap">${esc(matLabel(x))}</td><td>${qtyF(i.qty,x.unit)}</td></tr>`}))}
-    ${h.notes?`<p class="sub">${esc(h.notes)}</p>`:""}<p style="margin-top:28px">توقيع أمين المخزن: ____________ &nbsp;&nbsp; توقيع المستلم: ____________</p><div class="btns noprint"><button class="btn" data-act="print">طباعة</button></div>`,true)}
+    ${h.notes?`<p class="sub">${esc(h.notes)}</p>`:""}<p style="margin-top:28px">توقيع أمين المخزن: ____________ &nbsp;&nbsp; توقيع المستلم: ____________</p><div class="btns noprint"><button class="btn" data-act="issueVoucher" data-id="${id}">طباعة</button></div>`,true)}
 
 /* ----- المستخدمين ----- */
 let users=[];
 const ACTS=[["v","يرى"],["a","يضيف"],["e","يعدل"],["d","يلغي / يحذف"]];
 const PERMS={orders:"vaed",embroidery:"vaed",sewing:"vaed",finishing:"vaed",workshops:"vaed",sales:"vad",returns:"vad",customers:"vaed",goods:"ve",
   safes:"vaed",vouchers:"vad",transfers:"vad",expenses:"vad",dues:"vae",workers:"vaed",materials:"vaed",issues:"vad",purchases:"vad",suppliers:"vaed"};
-const SPECIAL={cost:"رؤية تكلفة التصنيع والأرباح",prices:"رؤية أسعار الخامات وتكلفتها",wages:"رؤية أجور الصنايعية",sale_price:"تعديل سعر البيع داخل الفاتورة",direct_transfer:"تحويل من خزنته بدون موافقة المستلم",all_safes:"رؤية أرصدة وحركة كل الخزن"};
+const SPECIAL={approve:"اعتماد إنتاج غيره (مشرف)",cost:"رؤية تكلفة التصنيع والأرباح",prices:"رؤية أسعار الخامات وتكلفتها",wages:"رؤية وتعديل أسعار وأجور الصنايعية",sale_price:"تعديل سعر البيع داخل الفاتورة",direct_transfer:"تحويل من خزنته بدون موافقة المستلم",all_safes:"رؤية أرصدة وحركة كل الخزن"};
 V.users=async()=>{users=await q(sb.from("profiles").select("*").order("created_at"));
   return `${sechead("المستخدمين","اختر دوراً جاهزاً، ثم أضف أو احذف أي صلاحية للمستخدم",`<button class="btn primary" data-act="newUser">+ مستخدم</button>`)}
   ${table(["الاسم","اسم المستخدم","الدور","الحالة",""],users.map(u=>`<tr><td>${esc(u.full_name||"—")}</td><td class="num">${esc(u.username)}</td><td>${ROLES[u.role]}${u.perms&&u.role!=="admin"?` <span class="chip warn">معدّل</span>`:""}</td><td><span class="chip ${u.active?"":"neg"}">${u.active?"نشط":"موقوف"}</span></td><td><div class="btns">${btn("editUser",u.id,"تعديل")}</div></td></tr>`))}`};
+const DEP_SCREENS={orders:"القص",embroidery:"التطريز",sewing:"الخياطة",finishing:"الكي والتغليف"};
 function userForm(u){
   const rows=MENU.flatMap(g=>g[1]).filter(([k])=>PERMS[k]).map(([k,l])=>`<tr data-s="${k}"><td><b>${l}</b></td>${ACTS.map(([a,al])=>`<td>${PERMS[k].includes(a)?`<input type="checkbox" data-a="${a}" aria-label="${l}: ${al}" style="width:20px;height:20px;min-height:0">`:"—"}</td>`).join("")}</tr>`);
   const m=modal(`${head(u?"تعديل مستخدم":"مستخدم جديد")}<div class="grid2">
@@ -566,7 +606,10 @@ function userForm(u){
     <label class="f">${u?"كلمة مرور جديدة":"كلمة المرور *"}<input id="pw" type="password" autocomplete="new-password" dir="ltr"><span class="sub">${u?"اتركها فارغة بدون تغيير":"6 أحرف على الأقل"}</span></label>
     <label class="f">الدور الجاهز<select id="role">${options(Object.entries(ROLES),u?u.role:"store")}</select></label>
     ${u?`<label class="f">الحالة<select id="act">${options([["true","نشط"],["false","موقوف"]],String(u.active))}</select></label>`:""}</div>
-    <div id="permBox"><div class="sechead"><h3>الصلاحيات <span class="chip warn" id="changed" hidden>معدّلة عن الدور</span></h3><button type="button" class="btn sm" id="reset">إرجاع لصلاحيات الدور</button></div>
+    <div id="permBox"><h3>الأقسام المسموحة</h3><div class="btns" style="gap:16px">${chk('data-dep="*"',"<b>كل الأقسام</b>")}${Object.entries(DEP_SCREENS).map(([k,l])=>chk(`data-dep="${k}"`,l)).join("")}</div>
+    <h3>الصنايعية المسموح له العمل عليهم</h3><select id="scopeMode" aria-label="نطاق الصنايعية">${options([["all","جميع الصنايعية"],["some","صنايعية محددون (أو نفسه فقط)"]],u&&u.worker_scope?"some":"all")}</select>
+    <div class="btns" id="scopeList" style="gap:16px">${C.workers.map(w=>chk(`data-w="${w.id}"`,esc(w.name),u&&(u.worker_scope||[]).includes(w.id))).join("")}</div>
+    ${chk('id="auto"',"<b>اعتماد الإنتاج تلقائياً بدون مراجعة المدير</b>",!u||u.auto_approve!==false)}<div class="sechead"><h3>الصلاحيات <span class="chip warn" id="changed" hidden>معدّلة عن الدور</span></h3><button type="button" class="btn sm" id="reset">إرجاع لصلاحيات الدور</button></div>
     ${table(["الشاشة",...ACTS.map(x=>x[1])],rows)}
     <h3>صلاحيات خاصة</h3>${Object.entries(SPECIAL).map(([k,l])=>`<label style="display:flex;gap:8px;align-items:center;padding:4px 0"><input type="checkbox" data-x="${k}" style="width:20px;height:20px;min-height:0">${l}</label>`).join("")}</div>
     <p class="sub" id="adminNote">المدير العام له كل الصلاحيات ولا يمكن تقييده.</p>${foot()}`,true);
@@ -574,7 +617,10 @@ function userForm(u){
   const read=()=>{const p={x:Object.keys(SPECIAL).filter(k=>g(`[data-x="${k}"]`).checked).sort()};
     for(const tr of all_("[data-s]")){const v=[...tr.querySelectorAll("[data-a]")].filter(c=>c.checked).map(c=>c.dataset.a).join("");if(v)p[tr.dataset.s]=v}return p};
   const norm=p=>JSON.stringify([...Object.keys(PERMS).map(k=>[..."vaed"].filter(a=>(p[k]||"").includes(a)).join("")),[...(p.x||[])].sort()]);
-  const mark=()=>{const r=g("#role").value;g("#permBox").hidden=r==="admin";g("#adminNote").hidden=r!=="admin";
+  // خانات الأقسام اختصار لصفوف الشاشات
+  const dep=k=>g(`[data-s="${k}"] [data-a="v"]`);
+  const syncDeps=()=>{for(const k in DEP_SCREENS)g(`[data-dep="${k}"]`).checked=dep(k).checked;g('[data-dep="*"]').checked=Object.keys(DEP_SCREENS).every(k=>dep(k).checked);g("#scopeList").hidden=g("#scopeMode").value!=="some"};
+  const mark=()=>{syncDeps();const r=g("#role").value;g("#permBox").hidden=r==="admin";g("#adminNote").hidden=r!=="admin";
     g("#changed").hidden=r==="admin"||norm(read())===norm(S.defaults[r])};
   const fill=p=>{for(const tr of all_("[data-s]"))for(const c of tr.querySelectorAll("[data-a]"))c.checked=(p[tr.dataset.s]||"").includes(c.dataset.a);
     for(const c of all_("[data-x]"))c.checked=(p.x||[]).includes(c.dataset.x);mark()};
@@ -582,6 +628,7 @@ function userForm(u){
   g("#reset").onclick=()=>g("#role").onchange();
   // الإضافة أو التعديل أو الحذف تستلزم الرؤية، وإلغاء الرؤية يلغي الباقي
   g("#permBox").addEventListener("change",e=>{const c=e.target,tr=c.closest("[data-s]");
+    if(c.dataset.dep)for(const k of c.dataset.dep==="*"?Object.keys(DEP_SCREENS):[c.dataset.dep])g(`[data-s="${k}"]`).querySelectorAll("[data-a]").forEach(x=>x.checked=c.checked&&(x.dataset.a==="v"||x.dataset.a==="a"));
     if(tr){const v=tr.querySelector('[data-a="v"]');if(c===v&&!v.checked)tr.querySelectorAll("[data-a]").forEach(x=>x.checked=false);else if(c.checked)v.checked=true}mark()});
   fill(u?u.perms||S.defaults[u.role]||{x:[]}:S.defaults.store);
   onSaveClick(m,async()=>{const role=g("#role").value,name=g("#fn").value.trim(),pw=g("#pw").value,un=g("#un").value.trim().toLowerCase();
@@ -591,7 +638,10 @@ function userForm(u){
     if(u)await q(sb.rpc("admin_update_user",{p_uid:u.id,p_name:name,p_role:role,p_active:g("#act").value==="true",p_password:pw||null}));
     else{await q(sb.rpc("admin_create_user",{p_username:un,p_password:pw,p_name:name,p_role:role}));
       id=(await q(sb.from("profiles").select("id").eq("username",un).maybeSingle())).id}
-    await q(sb.rpc("set_user_perms",{p_uid:id,p_perms:perms}))});
+    await q(sb.rpc("set_user_perms",{p_uid:id,p_perms:perms}));
+    const some=role!=="admin"&&g("#scopeMode").value==="some",ids=all_("[data-w]").filter(c=>c.checked).map(c=>c.dataset.w);
+    if(some&&!ids.length)throw new Error("اختر صنايعياً واحداً على الأقل، أو اختر جميع الصنايعية");
+    await q(sb.rpc("set_user_scope",{p_uid:id,p_workers:some?ids:null,p_auto:role==="admin"||g("#auto").checked}))});
 }
 
 /* ----- دورة التشغيل: أوامر الشغل ----- */
@@ -606,6 +656,9 @@ const MANUAL=["earning","deduction"];
 const MONEY={earning:"استحقاق (يومية / أسبوع / مكافأة)",advance:"سلفة",payment:"دفعة من الحساب",deduction:"خصم"};
 const PIECES=["خدادية","قرصة ملاية","كيس مخدة"];
 const CUT_PARTS=["خدادية","كيس مخدة","ملاية مسطحة"];
+const inDept=(w,d)=>(w.departments||[w.department]).includes(d);
+const WDEPTS=["قص","تطريز","خياطة داخلية","كي","تغليف"];
+const rateOf=(wid,dept,item)=>{const r=C.rates.find(x=>x.worker_id===wid&&x.dept===dept&&x.item===String(item).trim());return r?+r.rate:null};
 const isLines=j=>j.kind==="cut"&&j.wage_mode==="lines";
 const prod=id=>byId(C.products,id);
 const codeCell=id=>{const p=prod(id);return `<td><b class="num">${esc(p.code||"")}</b>${p.name?` <span class="muted">${esc(p.name)}</span>`:""}</td>`};
@@ -615,9 +668,27 @@ const wkName=id=>byId(C.workers,id).name||"";
 const pieces=()=>all(()=>sb.from("piece_stock").select("*").order("id"));
 const embChip=e=>e?`<span class="chip">مطرز</span>`:`<span class="chip copper">سادة</span>`;
 const inStage=(ls,s)=>ls.filter(l=>l.stage===s&&l.qty>0);
-const stockTable=(ls,withWs)=>table(["كود الصنف","القطعة","النوع",...(withWs?["الورشة"]:[]),"العدد"],
-  ls.map(l=>`<tr>${codeCell(l.product_id)}<td>${esc(l.piece)}</td><td>${l.stage==="finished"?"—":embChip(l.embroidered)}</td>${withWs?`<td>${esc(wsName(l.workshop_id))}</td>`:""}<td class="num">${l.qty}</td></tr>`),
-  ls.length?`<td colspan="${withWs?4:3}">الإجمالي</td><td class="num">${ls.reduce((a,l)=>a+l.qty,0)}</td>`:"");
+const embOf=pid=>[...new Set(C.embCodes.filter(x=>x.product_id===pid).map(x=>x.code))].join("، ");
+const jobEmb=id=>(C.embCodes.find(x=>x.job_id===id)||{}).code||"";
+const saleOf=pid=>(C.saleCodes.find(x=>x.product_id===pid)||{}).code||"";
+// وقت آخر أمر شغل على الصنف، وإلا وقت إنشائه
+const recent=pid=>C.jobTimes.reduce((a,j)=>j.product_id===pid&&j.created_at>a?j.created_at:a,prod(pid).created_at||"");
+const newestFirst=ids=>{const r=new Map(ids.map(i=>[i,recent(i)]));return [...ids].sort((a,b)=>r.get(b).localeCompare(r.get(a))||String(prod(b).code).localeCompare(String(prod(a).code),"en",{numeric:true}))};
+const searchBox=hint=>`<input type="search" class="stock-search" placeholder="${hint}" aria-label="${hint}">`;
+const STAGE_NAME={cut:"مقصوص",emb_custody:"في التطريز",embroidered:"مطرز",sew_internal:"في الخياطة",workshop:"لدى ورشة",sewn:"متخيط",finished:"منتج تام"};
+// avg: عمود إضافي اختياري {head, cell(l)}
+function stockTable(ls,withWs,avg){
+  if(!ls.length)return table([],[]);
+  const cards=newestFirst([...new Set(ls.map(l=>l.product_id))]).map(pid=>{const p=prod(pid),mine=ls.filter(l=>l.product_id===pid).sort((a,b)=>a.piece.localeCompare(b.piece,"ar")),emb=embOf(pid);
+    return `<article class="card" data-key="${esc([p.code,p.name,emb,saleOf(pid)].join(" ").toLowerCase())}"><header><b class="num">${esc(p.code||"")}</b><span>${esc(p.name||"")}</span>${emb?`<span class="chip copper">تطريز ${esc(emb)}</span>`:""}<span class="total">${mine.reduce((a,l)=>a+l.qty,0)} ${mine[0].stage==="finished"?"طقم / قطعة":"قطعة"}</span></header>
+    ${table(["المكون","النوع",...(withWs?["الورشة"]:[]),"العدد",...(avg?[avg.head]:[]),""],mine.map(l=>`<tr data-piece="${esc(l.piece.toLowerCase())}"><td><b>${esc(l.piece)}</b></td><td>${l.stage==="finished"?"—":embChip(l.embroidered)}</td>${withWs?`<td>${esc(wsName(l.workshop_id))}</td>`:""}<td class="num">${l.qty}</td>${avg?avg.cell(l):""}<td class="noprint">${btn("stockSticker",l.id,"ستيكر")}</td></tr>`))}</article>`});
+  cache.stock=Object.assign(cache.stock||{},Object.fromEntries(ls.map(l=>[l.id,l])));
+  return `<div class="stock">${searchBox("ابحث بكود الصنف أو اسم المكون")}<div class="cards">${cards.join("")}</div></div>`}
+document.addEventListener("input",e=>{if(!e.target.matches(".stock-search"))return;const s=e.target.value.trim().toLowerCase();
+  const box=e.target.closest(".stock");
+  box.querySelectorAll(".card").forEach(c=>{const byCode=!s||c.dataset.key.includes(s);let hit=0;
+    c.querySelectorAll("tr[data-piece]").forEach(r=>{const ok=byCode||r.dataset.piece.includes(s);r.hidden=!ok;if(ok)hit++});c.hidden=!hit});
+  box.querySelectorAll("tr[data-key]").forEach(r=>r.hidden=!r.dataset.key.includes(s))});
 
 // أوامر الشغل مع سطورها ومستحقاتها
 async function loadJobs(filter){
@@ -633,8 +704,8 @@ const doers=j=>j.kind==="fin"?(j.fin.ironer_id?"كي: "+wkName(j.fin.ironer_id)+
 const SCREEN={cut:"orders",emb:"embroidery",sew:"sewing",fin:"finishing"};
 function jobsTable(jobs){
   return table(["رقم","التاريخ","الأمر","كود الصنف","المنفذ","الكمية","المستلم",...(sp("wages")?[["الأجور","amt"]]:[]),"الحالة",""],jobs.map(j=>{const sum=k=>j.lines.reduce((a,l)=>a+l[k],0);
-    return `<tr class="${j.status==="cancelled"?"off":""}"><td class="num">${j.no}</td><td>${dStr(j.date)}</td><td>${JOBS[j.kind]}</td>${codeCell(j.product_id)}<td class="wrap">${esc(doers(j))}</td><td class="num">${sum("qty")}</td><td class="num">${sum("done_qty")}</td>${sp("wages")?`<td class="amt">${money(j.wages)}</td>`:""}
-    <td class="keep"><span class="chip ${JOB_ST[j.status][1]}">${JOB_ST[j.status][0]}</span></td><td><div class="btns">${btn("viewJob",j.id,"عرض")}${can(SCREEN[j.kind],"a")&&j.status==="open"?(isLines(j)?btn("cutReceive",j.id,"+ استلام يومي","primary")+btn("cutClose",j.id,"إغلاق الأمر"):btn("receiveJob",j.id,"استلام","primary")):""}${isLines(j)&&j.status==="done"&&can("orders","e")?btn("cutReopen",j.id,"إعادة فتح"):""}${j.status!=="cancelled"?(can(SCREEN[j.kind],"e")?btn("editJob",j.id,"تعديل الأمر"):"")+(can(SCREEN[j.kind],"d")?btn("cancelJob",j.id,"إلغاء","danger"):""):""}</div></td></tr>`}))}
+    return `<tr class="${j.status==="cancelled"?"off":""}"><td class="num">${j.no}</td><td>${dStr(j.date)}</td><td>${JOBS[j.kind]}${jobEmb(j.id)?`<div class="sub">تطريز ${esc(jobEmb(j.id))}</div>`:""}</td>${codeCell(j.product_id)}<td class="wrap">${esc(doers(j))}</td><td class="num">${sum("qty")}</td><td class="num">${sum("done_qty")}</td>${sp("wages")?`<td class="amt">${money(j.wages)}</td>`:""}
+    <td class="keep"><span class="chip ${JOB_ST[j.status][1]}">${JOB_ST[j.status][0]}</span></td><td><div class="btns">${btn("viewJob",j.id,"عرض")}${j.status!=="cancelled"?btn("printJob",j.id,"طباعة"):""}${can(SCREEN[j.kind],"a")&&j.status==="open"?(isLines(j)?btn("cutReceive",j.id,"+ استلام يومي","primary")+btn("cutClose",j.id,"إغلاق الأمر"):btn("receiveJob",j.id,"استلام","primary")):""}${isLines(j)&&j.status==="done"&&can("orders","e")?btn("cutReopen",j.id,"إعادة فتح"):""}${j.status!=="cancelled"?(can(SCREEN[j.kind],"e")&&!C.scope.workers?btn("editJob",j.id,"تعديل الأمر"):"")+(can(SCREEN[j.kind],"d")?btn("cancelJob",j.id,"إلغاء","danger"):""):""}</div></td></tr>`}))}
 const jobsOf=kind=>loadJobs(x=>x.eq("kind",kind));
 // ما زال تحت التشغيل، باسم المسؤول عنه
 const openCustody=jobs=>jobs.filter(j=>j.status==="open").flatMap(j=>j.lines.filter(l=>l.qty>l.done_qty).map(l=>({j,l,who:j.kind==="emb"?wkName(j.worker_id):j.workshop_id?wsName(j.workshop_id):wkName(l.worker_id)})));
@@ -648,15 +719,14 @@ V.orders=async()=>{const [js,ls]=await Promise.all([jobsOf("cut"),pieces()]);
   const custody=[];for(const j of open)for(const m of await q(sb.from("v_job_materials").select("*").eq("job_id",j.id)))custody.push({j,m});
   return `${sechead("أوامر القص","افتح الأمر بالقماش ومكوناته، ثم سجل الاستلام اليومي. الأجر يستحق للقصاص مع كل استلام",addBtn("newCut","أمر قص"))}
   ${custody.length?`<h3>القماش في عهدة القصاصين</h3>${table(["القصاص","أمر رقم","كود الصنف","القماش","الأمتار"],custody.map(({j,m})=>`<tr><td><b>${esc(wkName(j.worker_id))}</b></td><td class="num">${j.no}</td>${codeCell(j.product_id)}<td class="wrap">${matName(m.material_id)}</td><td>${qtyF(m.qty,byId(C.materials,m.material_id).unit)}</td></tr>`))}`:""}
-  <h3>مخزن المقصوص الآن</h3>${table(["كود الصنف","القطعة","العدد",...(sp("wages")?[["متوسط أجر قص القطعة","amt"]]:[])],stock.map(l=>{const x=avg[l.product_id+"|"+l.piece];return `<tr>${codeCell(l.product_id)}<td>${esc(l.piece)}</td><td class="num">${l.qty}</td>${sp("wages")?`<td class="amt">${x&&x.q?money(x.v/x.q):"—"}</td>`:""}</tr>`}))}
+  <h3>مخزن المقصوص الآن</h3>${stockTable(stock,false,sp("wages")?{head:["متوسط أجر القص","amt"],cell:l=>{const x=avg[l.product_id+"|"+l.piece];return `<td class="amt">${x&&x.q?money(x.v/x.q):"—"}</td>`}}:null)}
   <h3>الأوامر</h3>${jobsTable(js)}`};
 
 /* ----- أمر القص المفتوح: مكونات وأسعار ثم استلام يومي ----- */
 const cutPlan=id=>q(sb.from("v_cut_plan").select("*").eq("job_id",id).order("seq"));
 async function cutForm(job){
-  const team=C.workers.filter(w=>(w.active&&w.department==="قص")||(job&&w.id===job.worker_id)).map(w=>[w.id,w.name]);
+  const team=C.workers.filter(w=>(w.active&&inDept(w,"قص"))||(job&&w.id===job.worker_id)).map(w=>[w.id,w.name]);
   if(!team.length)return toast('سجل صنايعي في قسم "قص" أولاً من شاشة الصنايعية',1);
-  if(!sp("wages"))return toast("فتح أمر القص يحتاج صلاحية رؤية أجور الصنايعية",1);
   const [plan,oldMats]=job?await Promise.all([cutPlan(job.id),q(sb.from("v_job_materials").select("*").eq("job_id",job.id))]):[[],[]];
   const mats=C.materials.filter(m=>oldMats.some(o=>o.material_id===m.id)||(m.category==="fabric"&&+m.qty>0));
   if(!mats.length)return toast("لا يوجد قماش برصيد في المخزن",1);
@@ -667,22 +737,25 @@ async function cutForm(job){
     <label class="f">القصاص *<select id="worker"><option value="">— اختر —</option>${options(team,job&&job.worker_id)}</select></label>
     <label class="f">التاريخ<input id="date" type="date" value="${job?job.date:today()}"></label></div>
     <h3>القماش المسحوب</h3><div class="lines" id="mats"></div><div><button type="button" class="btn sm" id="addMat">+ قماش</button></div>
-    <h3>مكونات الأمر وأسعار القص</h3><div class="lines" id="lines"></div><div><button type="button" class="btn sm" id="addLine">+ مكون</button></div>
+    <h3>${sp("wages")?"مكونات الأمر وأسعار القص":"مكونات الأمر"}</h3><div class="lines" id="lines"></div><div><button type="button" class="btn sm" id="addLine">+ مكون</button></div>
     <datalist id="partNames">${[...new Set([...CUT_PARTS,...PIECES])].map(p=>`<option value="${p}">`).join("")}</datalist>
     <label class="f">ملاحظات<input id="notes" value="${esc((job&&job.notes)||"")}"></label><div class="panel" id="total"></div>${foot(job?"حفظ التعديل":"فتح الأمر")}`,true);
   const g=s=>m.querySelector(s),box=g("#lines"),mbox=g("#mats");
   const row=(parent,html)=>{const el=document.createElement("div");el.className="period-box grid2";el.innerHTML=html+`<div style="align-self:end"><button type="button" class="btn sm danger">حذف السطر</button></div>`;
     el.querySelector("button").onclick=()=>{el.remove();total()};parent.appendChild(el);return el};
   const total=()=>{let w=0,mt=0,took=[...mbox.children].reduce((a,el)=>a+(+el.querySelector(".mq").value||0),0);for(const el of box.children){mt+=(+el.querySelector(".meters").value||0)*(+el.querySelector(".target").value||0);const v=(+el.querySelector(".rate").value||0)*(+el.querySelector(".target").value||0);w+=v;el.querySelector(".tot").innerHTML=v?money(v):"—"}
-    g("#total").innerHTML=`<div>الأجر المتوقع للكمية المستهدفة: <b>${money(w)}</b>. لا يُضاف شيء لحساب القصاص قبل الاستلام</div>${mt?`<div class="${mt>took?"neg":""}">القماش اللازم للكمية المستهدفة: <b class="num">${nf(mt,2)}</b> متر من <b class="num">${nf(took,2)}</b> مسحوبة</div>`:""}`};
+    g("#total").hidden=!sp("wages")&&!mt;g("#total").innerHTML=`<div ${sp("wages")?"":"hidden"}>الأجر المتوقع للكمية المستهدفة: <b>${money(w)}</b>. لا يُضاف شيء لحساب القصاص قبل الاستلام</div>${mt?`<div class="${mt>took?"neg":""}">القماش اللازم للكمية المستهدفة: <b class="num">${nf(mt,2)}</b> متر من <b class="num">${nf(took,2)}</b> مسحوبة</div>`:""}`};
   const addLine=(l={})=>row(box,`<label class="f">المكون<input class="piece" list="partNames" value="${esc(l.piece||"")}"></label>
-    <label class="f">أجر قص القطعة<input class="rate" type="number" min="0" step="any" dir="ltr" value="${l.rate==null?"":+l.rate}"></label>
+    <label class="f" ${sp("wages")?"":"hidden"}>أجر قص القطعة<input class="rate" placeholder="من ملف القصاص" type="number" min="0" step="any" dir="ltr" value="${l.rate==null?"":+l.rate}"></label>
     <label class="f">استهلاك القطعة من القماش (متر)<input class="meters" type="number" min="0" step="any" dir="ltr" value="${l.meters==null?"":+l.meters}"></label>
     <label class="f">الكمية المستهدفة (اختياري)<input class="target" type="number" min="0" step="1" dir="ltr" value="${l.target||""}"></label>
-    <div class="f">إجمالي المتوقع<b class="tot"></b></div>`);
+    <div class="f" ${sp("wages")?"":"hidden"}>إجمالي المتوقع<b class="tot"></b></div>`);
   const addMat=(o={})=>row(mbox,`<label class="f">القماش<select class="mat"><option value="">— اختر —</option>${options(mats.map(x=>{const mine=+((oldMats.find(y=>y.material_id===x.id)||{}).qty||0);return [x.id,`${matLabel(x)} (متاح ${nf(+x.qty+mine,3)} ${x.unit})`]}),o.material_id)}</select></label>
     <label class="f">الأمتار<input class="mq" type="number" min="0" step="any" dir="ltr" value="${o.qty==null?"":+o.qty}"></label>`);
   m.addEventListener("input",total);
+  // سعر كل مكون من ملف القصاص المختار
+  const autoRate=()=>{for(const el of box.children){const i=el.querySelector(".rate"),r=rateOf(g("#worker").value,"قص",el.querySelector(".piece").value);if(i.value===""||i.dataset.auto){i.value=r==null?"":r;i.dataset.auto=r==null?"":"1"}}total()};
+  m.addEventListener("change",e=>{if(e.target.matches("#worker,.piece"))autoRate()});m.addEventListener("input",e=>{if(e.target.matches(".rate"))e.target.dataset.auto=""});
   g("#code").addEventListener("input",()=>{const p=C.products.find(x=>x.code===g("#code").value.trim());g("#name").disabled=!!p;if(p)g("#name").value=p.name||""});
   g("#addLine").onclick=()=>{addLine();total()};g("#addMat").onclick=()=>addMat();
   if(job){plan.forEach(addLine);oldMats.forEach(addMat)}else{CUT_PARTS.forEach(p=>addLine({piece:p}));addMat()}
@@ -692,12 +765,13 @@ async function cutForm(job){
     if(!g("#worker").value)throw new Error("اختر القصاص");
     // السطر الذي بلا سعر ولا كمية يُتجاهل
     const lines=[...box.children].map(el=>({piece:el.querySelector(".piece").value.trim(),rate:el.querySelector(".rate").value,target:el.querySelector(".target").value,meters:el.querySelector(".meters").value}))
-      .filter(l=>l.rate!==""||l.target!==""||l.meters!=="").map(l=>{if(!l.piece)throw new Error("اكتب اسم المكون");if(l.rate==="")throw new Error("اكتب أجر القص للمكون: "+l.piece);
+      .filter(l=>sp("wages")?l.rate!==""||l.target!==""||l.meters!=="":l.piece).map(l=>{if(!l.piece)throw new Error("اكتب اسم المكون");
         return {piece:l.piece,rate:+l.rate,target:+l.target||null,meters:+l.meters||null}});
-    if(!lines.length)throw new Error("اكتب أجر القص لمكون واحد على الأقل");
+    if(!lines.length)throw new Error("أضف مكوناً واحداً على الأقل");
     if(lines.some(l=>l.meters)&&lines.some(l=>!l.meters))throw new Error("اكتب استهلاك القماش لكل المكونات، أو اتركه فارغاً فيها كلها");
     const used=[...mbox.children].map(el=>({material_id:el.querySelector(".mat").value,qty:el.querySelector(".mq").value})).filter(x=>x.material_id||x.qty).map(x=>{if(!x.material_id||!(+x.qty>0))throw new Error("أكمل القماش وعدد الأمتار");return {material_id:x.material_id,qty:+x.qty}});
-    await q(sb.rpc("save_cut",{p_id:job?job.id:null,p_head:{date:g("#date").value,code:g("#code").value.trim(),name:g("#name").value.trim(),worker_id:g("#worker").value,notes:g("#notes").value.trim()},p_plan:lines,p_mats:used}))});
+    const id=await q(sb.rpc("save_cut",{p_id:job?job.id:null,p_head:{date:g("#date").value,code:g("#code").value.trim(),name:g("#name").value.trim(),worker_id:g("#worker").value,notes:g("#notes").value.trim()},p_plan:lines,p_mats:used}));
+    if(!job)return ()=>printJob(id)});
 }
 async function cutReceiveForm(id){const j=cache.jobs[id],plan=await cutPlan(id),w=sp("wages");
   const got=p=>j.lines.filter(l=>l.piece===p).reduce((a,l)=>a+l.qty,0);
@@ -712,12 +786,15 @@ async function cutReceiveForm(id){const j=cache.jobs[id],plan=await cutPlan(id),
   m.addEventListener("input",total);total();
   onSaveClick(m,async()=>{const out=[...m.querySelectorAll("[data-i]")].map(el=>({piece:plan[+el.dataset.i].piece,qty:+el.querySelector(".qty").value||0})).filter(x=>x.qty);
     if(!out.length)throw new Error("اكتب العدد المستلم");
-    await q(sb.rpc("cut_receive",{p_id:id,p_date:m.querySelector("#date").value||null,p_lines:out}))});
+    const date=m.querySelector("#date").value||today();
+    if(!C.scope.auto)return submitted("cut",id,{date,lines:out});
+    await q(sb.rpc("cut_receive",{p_id:id,p_date:date,p_lines:out}));
+    return ()=>afterMove(receiptMove(j,date,out))});
 }
 async function viewCut(id){const j=cache.jobs[id],w=sp("wages"),[plan,mats]=await Promise.all([cutPlan(id),q(sb.from("v_job_materials").select("*").eq("job_id",id))]);
   let all_=0;const sum=plan.map(p=>{const ls=j.lines.filter(l=>l.piece===p.piece),n=ls.reduce((a,l)=>a+l.qty,0),v=ls.reduce((a,l)=>a+l.qty*+l.rate,0);all_+=v;
     return `<tr><td><b>${esc(p.piece)}</b></td>${w?`<td class="amt">${money(p.rate)}</td>`:""}<td class="num">${p.meters?nf(p.meters,4):"—"}</td><td class="num">${p.target||"—"}</td><td class="num">${n}</td>${w?`<td class="amt">${money(v)}</td>`:""}</tr>`});
-  const log=[...j.lines].sort((a,b)=>(a.done_date||"").localeCompare(b.done_date||"")||a.seq-b.seq);
+  const log=[...j.lines].sort((a,b)=>(b.done_date||"").localeCompare(a.done_date||"")||b.seq-a.seq);
   modal(`${head("أمر قص رقم "+j.no+" — صنف "+esc(prod(j.product_id).code))}<p>${dStr(j.date)}، القصاص: <b>${esc(wkName(j.worker_id))}</b> <span class="chip ${JOB_ST[j.status][1]}">${j.status==="open"?"مفتوح":j.status==="done"?"مغلق":"ملغى"}</span></p>
     <h3>ملخص المكونات</h3>${table(["المكون",...(w?[["أجر القطعة","amt"]]:[]),"متر للقطعة","المستهدف","المستلم",...(w?[["إجمالي الأجر","amt"]]:[])],sum,w?`<td colspan="5">إجمالي أجر القص المستحق</td><td class="amt">${money(all_)}</td>`:"")}
     <h3>القماش</h3>${table(["الخامة","الأمتار"],mats.map(x=>`<tr><td class="wrap">${matName(x.material_id)}</td><td>${qtyF(x.qty,byId(C.materials,x.material_id).unit)}</td></tr>`))}
@@ -743,7 +820,7 @@ async function jobForm(kind,job,preWorkshop){
   const old=job?job.lines:[];
   const oldMats=job?await q(sb.from("v_job_materials").select("*").eq("job_id",job.id)):[];
   const isCut=kind==="cut",isEmb=kind==="emb",isSew=kind==="sew";
-  const team=(dept,keep)=>C.workers.filter(w=>(w.active&&w.department===dept)||w.id===keep).map(w=>[w.id,w.name]);
+  const team=(dept,keep)=>C.workers.filter(w=>(w.active&&inDept(w,dept))||w.id===keep).map(w=>[w.id,w.name]);
   const dept={cut:"قص",emb:"تطريز",sew:"خياطة داخلية"}[kind];
   if(!isSew&&!team(dept,job&&job.worker_id).length)return toast(`سجل صنايعي في قسم "${dept}" أولاً من شاشة الصنايعية`,1);
   // المتاح = رصيد المخزن + ما سحبه هذا الأمر نفسه عند التعديل
@@ -764,13 +841,13 @@ async function jobForm(kind,job,preWorkshop){
     ${isCut?`${inp("code","كود الصنف *",pj.code,"text",'list="codes" autocomplete="off"')}<datalist id="codes">${C.products.map(p=>`<option value="${esc(p.code)}">${esc(p.name||"")}</option>`).join("")}</datalist>${inp("name","اسم الصنف (للكود الجديد)",pj.name)}`
       :sel("code","كود الصنف *",codes.map(p=>[p.code,[p.code,p.name].filter(Boolean).join(" — ")]),pj.code||(codes.length===1?codes[0].code:""))}
     ${isCut?sel("worker","القصاص *",team("قص",job&&job.worker_id),job&&job.worker_id):""}
-    ${isEmb?sel("worker","عامل التطريز *",team("تطريز",job&&job.worker_id),job&&job.worker_id)+(isAdmin()?inp("price","سعر الألف غرزة",job?+job.stitch_price:C.stitch,"number"):"")+inp("machine","الماكينة",job&&job.machine):""}
+    ${isEmb?sel("worker","عامل التطريز *",team("تطريز",job&&job.worker_id),job&&job.worker_id)+(sp("wages")?inp("price","سعر الألف غرزة",job?+job.stitch_price:"","number",'placeholder="من ملف الصنايعي"'):"")+inp("machine","الماكينة",job&&job.machine)+inp("embcode","كود التطريز",job?jobEmb(job.id):""):""}
     ${isCut?`<label class="f">طريقة أجر القص<select id="wmode">${options([["piece","أجر للقطعة الواحدة"],["total","أجر إجمالي للأمر"]],job&&job.wage_mode)}</select></label>`+inp("wage","أجر القص",job?+job.wage:"","number"):""}
     ${inp("date","التاريخ",job?job.date:today(),"date")}</div>
     ${isCut?`<h3>القماش المسحوب</h3><div class="lines" id="mats"></div><div><button type="button" class="btn sm" id="addMat">+ قماش</button></div>`:""}
     <h3>${isCut?"القطع الناتجة":"القطع المسحوبة"}</h3><div class="lines" id="lines"></div><div><button type="button" class="btn sm" id="addLine">+ سطر</button></div>
     ${isSew?`<h3>الإكسسوارات</h3><div class="lines" id="mats"></div><div><button type="button" class="btn sm" id="addMat">+ خامة</button></div>`:""}
-    ${!isCut&&!job?`<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="complete" style="width:auto">تم التنفيذ بالكامل: انقل القطع واحسب الأجر الآن</label>`:""}
+    ${!isCut&&!job&&C.scope.auto?`<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="complete" style="width:auto">تم التنفيذ بالكامل: انقل القطع واحسب الأجر الآن</label>`:""}
     <datalist id="pieceNames">${PIECES.map(p=>`<option value="${p}">`).join("")}</datalist>
     ${inp("notes","ملاحظات",job&&job.notes)}<div class="panel" id="total"></div>${foot(job?"حفظ التعديل":"حفظ الأمر")}`,true);
   const g=s=>m.querySelector(s),box=g("#lines"),mbox=g("#mats");
@@ -786,7 +863,7 @@ async function jobForm(kind,job,preWorkshop){
     const el=newRow(box,(isCut?cell("نوع القطعة",`<input class="piece" list="pieceNames" value="${esc(l.piece||"")}">`):cell(isSew?"المصدر ونوع القطعة":"نوع القطعة",`<select class="src" data-val="${esc(key)}"></select>`))
       +(isSew?`<label class="f whoW">الخياط<select class="who"><option value="">— اختر —</option>${options(team("خياطة داخلية",l.worker_id),l.worker_id)}</select></label>`:"")
       +cell(isCut?"العدد":"الكمية المسحوبة",num("qty",l.qty))
-      +(isSew?cell("أجر القطعة",num("rate",l.rate==null?"":+l.rate)):"")
+      +(isSew&&sp("wages")?cell("أجر القطعة",num("rate",l.rate==null?"":+l.rate)):"")
       +(isEmb?cell("عدد الغرز (للكمية كلها)",num("st",l.stitches||"")):"")
       +(!isCut&&job?cell("المستلم حتى الآن",num("done",l.done_qty||0)):""));
     fillPieces(el);sync()};
@@ -795,11 +872,14 @@ async function jobForm(kind,job,preWorkshop){
     const src=v(".src");return {piece:isCut?v(".piece"):src.slice(2),embroidered:src[0]==="1",worker_id:v(".who")||null,qty:v(".qty"),rate:v(".rate"),stitches:v(".st"),done:v(".done")}});
   const total=()=>{const r=rows(),count=r.reduce((a,l)=>a+(+l.qty||0),0);let w=0;
     if(isCut)w=g("#wmode").value==="piece"?count*(+g("#wage").value||0):+g("#wage").value||0;
-    if(isEmb&&g("#price"))w=r.reduce((a,l)=>a+(+l.stitches||0),0)*(+g("#price").value||0)/1000;
+    if(isEmb&&g("#price"))w=r.reduce((a,l)=>a+(+l.stitches||0),0)*(+g("#price").value||rateOf(g("#worker").value,"تطريز","ألف غرزة")||C.stitch||0)/1000;
     if(isSew)w=r.reduce((a,l)=>a+(+l.qty||0)*(+l.rate||0),0);
-    g("#total").innerHTML=`<div>عدد القطع: <b class="num">${count}</b>${isEmb&&!isAdmin()||!sp("wages")&&job?"":`. أجر ${isCut?"القص":isEmb?"التطريز":"الخياطة"} للكمية كلها: <b>${money(w)}</b>`}</div>`};
+    g("#total").innerHTML=`<div>عدد القطع: <b class="num">${count}</b>${!sp("wages")?"":`. أجر ${isCut?"القص":isEmb?"التطريز":"الخياطة"} للكمية كلها: <b>${money(w)}</b>`}</div>`};
   function sync(){if(isSew){const out=outside();g("#wsW").hidden=!out;box.querySelectorAll(".whoW").forEach(x=>x.hidden=out)}total()}
   m.addEventListener("input",total);m.addEventListener("change",sync);
+  // سعر الخياط للقطعة من ملفه
+  m.addEventListener("change",e=>{if(!isSew||!e.target.matches(".who,.src"))return;const el=e.target.closest(".period-box"),i=el.querySelector(".rate");if(!i)return;
+    const r=rateOf(el.querySelector(".who").value,"خياطة داخلية",el.querySelector(".src").value.slice(2));i.value=r==null?"":r;total()});
   g("#code").addEventListener(isCut?"input":"change",()=>{[...box.children].forEach(fillPieces);
     if(isCut){const p=C.products.find(x=>x.code===g("#code").value.trim());g("#name").disabled=!!p;if(p)g("#name").value=p.name||""}});
   if(isCut&&pj.code)g("#name").disabled=true;
@@ -817,7 +897,10 @@ async function jobForm(kind,job,preWorkshop){
     if(!lines.length)throw new Error("أضف قطعة واحدة على الأقل");
     const used=mbox?[...mbox.children].map(el=>({material_id:el.querySelector(".mat").value,qty:el.querySelector(".mq").value})).filter(x=>x.material_id||x.qty).map(x=>{if(!x.material_id||!(+x.qty>0))throw new Error("أكمل الخامة والكمية");return {material_id:x.material_id,qty:+x.qty}}):[];
     const v=s=>g(s)?g(s).value.trim():null;
-    await q(sb.rpc("save_job",{p_id:job?job.id:null,p_kind:kind,p_head:{date:v("#date"),code:v("#code"),name:v("#name"),worker_id:v("#worker"),workshop_id:outside()?v("#ws"):null,wage_mode:v("#wmode"),wage:+v("#wage")||0,stitch_price:+v("#price")||0,machine:v("#machine"),notes:v("#notes")},p_lines:lines,p_mats:used}))});
+    const id=await q(sb.rpc("save_job",{p_id:job?job.id:null,p_kind:kind,p_head:{date:v("#date"),code:v("#code"),name:v("#name"),worker_id:v("#worker"),workshop_id:outside()?v("#ws"):null,wage_mode:v("#wmode"),wage:+v("#wage")||0,stitch_price:+v("#price")||0,machine:v("#machine"),notes:v("#notes")},p_lines:lines,p_mats:used}));
+    // الأمر حُفظ بالفعل: فشل كود التطريز لا يعيد حفظه
+    if(isEmb&&v("#embcode")!==(job?jobEmb(job.id):""))try{await q(sb.rpc("set_emb_code",{p_job:id,p_code:v("#embcode")}))}catch(e){setTimeout(()=>toast("حُفظ الأمر، لكن لم يُحفظ كود التطريز: "+errMsg(e),1),100)}
+    if(!job)return ()=>printJob(id)});
 }
 function receiveForm(id){const j=cache.jobs[id],rows=j.lines.filter(l=>l.qty>l.done_qty),emb=j.kind==="emb";
   const m=modal(`${head("استلام من "+JOBS[j.kind]+" رقم "+j.no)}<label class="f">تاريخ الاستلام<input type="date" id="date" value="${today()}"></label>
@@ -827,15 +910,18 @@ function receiveForm(id){const j=cache.jobs[id],rows=j.lines.filter(l=>l.qty>l.d
   onSaveClick(m,async()=>{const out=[...m.querySelectorAll("[data-i]")].map(el=>{const l=rows[+el.dataset.i],n=+el.querySelector(".qty").value;
       return {id:l.id,qty:n,stitches:emb?+el.querySelector(".st").value:null}}).filter(x=>x.qty!==0);
     if(!out.length)throw new Error("اكتب الكمية المستلمة");
-    await q(sb.rpc("receive_job",{p_id:id,p_date:m.querySelector("#date").value||null,p_lines:out}))});
+    const date=m.querySelector("#date").value||today();
+    if(!C.scope.auto)return submitted("receive",id,{date,lines:out});
+    await q(sb.rpc("receive_job",{p_id:id,p_date:date,p_lines:out}));
+    return ()=>afterMove(receiptMove(j,date,out.map(x=>{const l=rows.find(r=>r.id===x.id);return {piece:l.piece+(l.embroidered?" (مطرز)":""),qty:x.qty}})))});
 }
 async function viewJob(id){const j=cache.jobs[id];
   if(isLines(j))return viewCut(id);
   const mats=await q(sb.from("v_job_materials").select("*").eq("job_id",id));let cost=0;
   const mrows=mats.map(x=>{const v=x.qty*x.unit_cost;cost+=v;const mt=byId(C.materials,x.material_id);return `<tr><td class="wrap">${matName(x.material_id)}</td><td>${qtyF(x.qty,mt.unit)}</td>${sp("prices")?`<td class="amt">${money(v)}</td>`:""}</tr>`});
-  modal(`${head(JOBS[j.kind]+" رقم "+j.no+" — صنف "+esc(prod(j.product_id).code))}<p>${dStr(j.date)}، المنفذ: <b>${esc(doers(j))}</b></p>
-    ${table(["القطعة",...(j.kind==="sew"?["الخياط",["أجر القطعة","amt"]]:[]),...(j.kind==="emb"?["الغرز"]:[]),"الكمية",...(j.kind==="fin"?[]:["المستلم"])],j.lines.map(l=>`<tr><td>${esc(l.piece)}${l.embroidered?" (مطرز)":""}</td>${j.kind==="sew"?`<td>${esc(j.workshop_id?wsName(j.workshop_id):wkName(l.worker_id))}</td><td class="amt">${price(l.rate)}</td>`:""}${j.kind==="emb"?`<td class="num">${nf(l.stitches,0)}</td>`:""}<td class="num">${l.qty}</td>${j.kind==="fin"?"":`<td class="num">${l.done_qty}</td>`}</tr>`))}
-    ${j.kind==="fin"?`<p>الأطقم الناتجة: <b class="num">${j.fin.sets}</b>${j.fin.ironer_id?`. أجر الكي للطقم ${price(j.fin.iron_rate)}`:""}. أجر التغليف للطقم ${price(j.fin.pack_rate)}</p>`:""}
+  modal(`${head(JOBS[j.kind]+" رقم "+j.no+" — صنف "+esc(prod(j.product_id).code))}<p>${dStr(j.date)}، المنفذ: <b>${esc(doers(j))}</b>${jobEmb(j.id)?`، كود التطريز: <b class="num">${esc(jobEmb(j.id))}</b>`:""}</p>
+    ${table(["القطعة",...(j.kind==="sew"?["الخياط",...(sp("wages")?[["أجر القطعة","amt"]]:[])]:[]),...(j.kind==="emb"?["الغرز"]:[]),"الكمية",...(j.kind==="fin"?[]:["المستلم"])],j.lines.map(l=>`<tr><td>${esc(l.piece)}${l.embroidered?" (مطرز)":""}</td>${j.kind==="sew"?`<td>${esc(j.workshop_id?wsName(j.workshop_id):wkName(l.worker_id))}</td>${sp("wages")?`<td class="amt">${price(l.rate)}</td>`:""}`:""}${j.kind==="emb"?`<td class="num">${nf(l.stitches,0)}</td>`:""}<td class="num">${l.qty}</td>${j.kind==="fin"?"":`<td class="num">${l.done_qty}</td>`}</tr>`))}
+    ${j.kind==="fin"?`<p>الأطقم الناتجة: <b class="num">${j.fin.sets}</b>${sp("wages")?(j.fin.ironer_id?`. أجر الكي للطقم ${price(j.fin.iron_rate)}`:"")+`. أجر التغليف للطقم ${price(j.fin.pack_rate)}`:""}</p>`:""}
     ${mats.length?`<h3>الخامات</h3>${table(["الخامة","الكمية",...(sp("prices")?[["التكلفة","amt"]]:[])],mrows)}`:""}
     <p>${sp("prices")?`تكلفة الخامات: ${money(cost)}. `:""}${sp("wages")?`الأجور المستحقة: ${money(j.wages)}`:""}</p>${j.notes?`<p class="sub">${esc(j.notes)}</p>`:""}<div class="btns noprint"><button class="btn" data-act="print">طباعة</button></div>`,true)}
 
@@ -846,7 +932,7 @@ V.finishing=async()=>{const [js,ls]=await Promise.all([jobsOf("fin"),pieces()]);
 async function finishForm(job){
   const stock=await pieces(),old=job?job.lines:[],fin=job?job.fin:{};
   const oldMats=job?await q(sb.from("v_job_materials").select("*").eq("job_id",job.id)):[];
-  const team=(dept,keep)=>C.workers.filter(w=>(w.active&&w.department===dept)||w.id===keep).map(w=>[w.id,w.name]);
+  const team=(dept,keep)=>C.workers.filter(w=>(w.active&&inDept(w,dept))||w.id===keep).map(w=>[w.id,w.name]);
   if(!team("تغليف",fin.packer_id).length)return toast('سجل صنايعي في قسم "تغليف" أولاً من شاشة الصنايعية',1);
   const avail=pid=>{const m={};const add=(piece,emb,n)=>{const k=(emb?"1|":"0|")+piece;m[k]=m[k]||{piece,embroidered:emb,qty:0};m[k].qty+=n};
     for(const l of stock)if(l.product_id===pid&&l.stage==="sewn")add(l.piece,l.embroidered,l.qty);
@@ -862,8 +948,8 @@ async function finishForm(job){
     ${sel("code","كود الصنف *",codes.map(p=>[p.code,[p.code,p.name].filter(Boolean).join(" — ")]),pj.code||(codes.length===1?codes[0].code:""))}
     ${inp("sets","عدد الأطقم الناتجة *",fin.sets)}${inp("date","التاريخ",job?job.date:today(),"date")}</div>
     <h3>القطع المسحوبة من المتخيط</h3><div class="lines" id="lines"></div><div><button type="button" class="btn sm" id="addLine">+ سطر</button></div>
-    <h3>قسم الكي (اختياري)</h3><div class="grid2">${sel("ironer","اسم المكوجي",team("كي",fin.ironer_id),fin.ironer_id,"— بدون كي —")}${inp("iron","أجر الكي للطقم الواحد",fin.ironer_id?+fin.iron_rate:"")}</div>
-    <h3>قسم التغليف</h3><div class="grid2">${sel("packer","صنايعي التغليف *",team("تغليف",fin.packer_id),fin.packer_id)}${inp("pack","أجر التغليف للطقم الواحد",job?+fin.pack_rate:"")}</div>
+    <h3>قسم الكي (اختياري)</h3><div class="grid2">${sel("ironer","اسم المكوجي",team("كي",fin.ironer_id),fin.ironer_id,"— بدون كي —")}<div ${sp("wages")?"":"hidden"}>${inp("iron","أجر الكي للطقم الواحد",fin.ironer_id?+fin.iron_rate:"")}</div></div>
+    <h3>قسم التغليف</h3><div class="grid2">${sel("packer","صنايعي التغليف *",team("تغليف",fin.packer_id),fin.packer_id)}<div ${sp("wages")?"":"hidden"}>${inp("pack","أجر التغليف للطقم الواحد",job?+fin.pack_rate:"")}</div></div>
     <h3>مواد التغليف من المخزن</h3><div class="lines" id="mats"></div><div><button type="button" class="btn sm" id="addMat">+ خامة تغليف</button></div>
     ${inp("notes","ملاحظات",job&&job.notes,"text")}<div class="panel" id="total"></div>${foot(job?"حفظ التعديل":"إتمام الأمر")}`,true);
   const g=s=>m.querySelector(s),box=g("#lines"),mbox=g("#mats");
@@ -878,7 +964,8 @@ async function finishForm(job){
   const addMat=(o={})=>newRow(mbox,cell("الخامة",`<select class="mat"><option value="">— اختر —</option>${options(mats.map(x=>{const mine=+((oldMats.find(y=>y.material_id===x.id)||{}).qty||0);return [x.id,`${matLabel(x)} (متاح ${nf(+x.qty+mine,3)} ${x.unit})`]}),o.material_id)}</select>`)+cell("الكمية",num("mq",o.qty==null?"":+o.qty)));
   const total=()=>{const n=+g("#sets").value||0,iron=g("#ironer").value?n*(+g("#iron").value||0):0,pack=n*(+g("#pack").value||0);
     g("#iron").disabled=!g("#ironer").value;
-    g("#total").innerHTML=`<div>أجر المكوجي: <b>${money(iron)}</b>. أجر التغليف: <b>${money(pack)}</b></div>`};
+    g("#total").hidden=!sp("wages");g("#total").innerHTML=`<div>أجر المكوجي: <b>${money(iron)}</b>. أجر التغليف: <b>${money(pack)}</b></div>`};
+  m.addEventListener("change",e=>{const k={ironer:["iron","كي"],packer:["pack","تغليف"]}[e.target.id];if(k){const r=rateOf(e.target.value,k[1],"طقم");g("#"+k[0]).value=r==null?"":r}});
   m.addEventListener("input",total);m.addEventListener("change",total);
   g("#code").addEventListener("change",()=>[...box.children].forEach(fill));
   g("#addLine").onclick=()=>addLine();g("#addMat").onclick=()=>addMat();
@@ -893,18 +980,50 @@ async function finishForm(job){
       if(!x.src||!Number.isInteger(+x.qty)||+x.qty<=0)throw new Error("أكمل نوع القطعة وعددها الصحيح");
       return {piece:x.src.slice(2),embroidered:x.src[0]==="1",qty:+x.qty}});
     const used=[...mbox.children].map(el=>({material_id:el.querySelector(".mat").value,qty:el.querySelector(".mq").value})).filter(x=>x.material_id||x.qty).map(x=>{if(!x.material_id||!(+x.qty>0))throw new Error("أكمل الخامة والكمية");return {material_id:x.material_id,qty:+x.qty}});
-    await q(sb.rpc("save_finish",{p_id:job?job.id:null,p_head:{date:v("#date"),code:v("#code"),sets:+v("#sets"),ironer_id:v("#ironer"),iron_rate:+v("#iron")||0,packer_id:v("#packer"),pack_rate:+v("#pack")||0,notes:v("#notes")},p_lines:lines,p_mats:used}))});
+    const hd={date:v("#date"),code:v("#code"),sets:+v("#sets"),ironer_id:v("#ironer"),iron_rate:+v("#iron")||0,packer_id:v("#packer"),pack_rate:+v("#pack")||0,notes:v("#notes")};
+    if(!C.scope.auto&&!job)return submitted("finish",null,{head:hd,lines,mats:used});
+    const id=await q(sb.rpc("save_finish",{p_id:job?job.id:null,p_head:hd,p_lines:lines,p_mats:used}));
+    if(!job)return ()=>printJob(id)});
 }
 
 /* ----- الصنايعية والموظفين ----- */
 V.workers=async()=>{
   const bal=await all(()=>sb.from("party_balances").select("*").order("id"));const b=id=>bal.find(x=>x.id===id)||{earned:0,paid:0,balance:0};
   return `${sechead("الصنايعية والموظفين","المتبقي = المستحقات − السلف والمدفوعات. السالب يعني سلفة زائدة عليه",addBtn("newWorker","صنايعي / موظف"))}
-  ${table(["الاسم","الهاتف","القسم","المحاسبة",["المستحقات","amt"],["السلف والمدفوعات","amt"],["المتبقي له","amt"],""],C.workers.map(w=>{const x=b(w.id);
-    return `<tr><td><b>${esc(w.name)}</b>${w.active?"":` <span class="chip neg">موقوف</span>`}</td><td class="num">${esc(w.phone||"—")}</td><td>${w.department}</td><td>${PAY[w.pay_system]}</td><td class="amt">${money(x.earned)}</td><td class="amt">${money(x.paid)}</td><td class="amt ${+x.balance<0?"neg":""}">${money(x.balance)}</td>
-    <td><div class="btns">${btn("account",w.id,"كشف حساب وعهدة")}${can("vouchers","a")?btn("payW",w.id,"سلفة / دفعة"):""}${can("workers","a")?btn("moneyW",w.id,"استحقاق / خصم"):""}${can("workers","e")?btn("editWorker",w.id,"تعديل"):""}${can("workers","d")?btn("delWorker",w.id,"حذف","danger"):""}</div></td></tr>`}))}`};
-const workerForm=w=>formModal(w?"تعديل بيانات":"صنايعي / موظف جديد",[{k:"name",label:"الاسم",req:1},{k:"phone",label:"الهاتف",type:"tel"},{k:"department",label:"القسم / التخصص",type:"select",req:1,opts:DEPTS.map(d=>[d,d])},{k:"pay_system",label:"نظام المحاسبة",type:"select",req:1,opts:Object.entries(PAY)},
-  ...(w?[{k:"active",label:"الحالة",type:"select",req:1,opts:[["true","يعمل"],["false","موقوف"]]}]:[]),{k:"notes",label:"ملاحظات",type:"textarea"}],w?{...w,active:String(w.active)}:null,o=>{if(w)o.active=o.active==="true";return saveRow("workers",w&&w.id,o)});
+  ${table(["الاسم","الهاتف","الأقسام","المحاسبة",...(sp("wages")?[["المستحقات","amt"],["السلف والمدفوعات","amt"],["المتبقي له","amt"]]:[]),""],C.workers.map(w=>{const x=b(w.id);
+    return `<tr><td><b>${esc(w.name)}</b>${w.active?"":` <span class="chip neg">موقوف</span>`}</td><td class="num">${esc(w.phone||"—")}</td><td class="wrap">${esc((w.departments||[w.department]).join("، "))}</td><td>${PAY[w.pay_system]}</td>${sp("wages")?`<td class="amt">${money(x.earned)}</td><td class="amt">${money(x.paid)}</td><td class="amt ${+x.balance<0?"neg":""}">${money(x.balance)}</td>`:""}
+    <td><div class="btns">${sp("wages")?btn("account",w.id,"كشف حساب وعهدة"):""}${can("vouchers","a")?btn("payW",w.id,"سلفة / دفعة"):""}${can("workers","a")?btn("moneyW",w.id,"استحقاق / خصم"):""}${can("workers","e")?btn("editWorker",w.id,"تعديل"):""}${can("workers","d")?btn("delWorker",w.id,"حذف","danger"):""}</div></td></tr>`}))}`};
+const chk=(attr,label,on)=>`<label style="display:flex;gap:8px;align-items:center;padding:3px 0"><input type="checkbox" ${attr} ${on?"checked":""} style="width:20px;height:20px;min-height:0">${label}</label>`;
+function workerForm(w){
+  const mine=w?w.departments||[w.department]:[],prices=sp("wages");
+  const m=modal(`${head(w?"تعديل بيانات":"صنايعي / موظف جديد")}<div class="grid2">
+    <label class="f">الاسم *<input id="n" value="${esc(w&&w.name||"")}"></label><label class="f">الهاتف<input id="ph" type="tel" value="${esc(w&&w.phone||"")}"></label>
+    <label class="f">نظام المحاسبة<select id="pay">${options(Object.entries(PAY),w&&w.pay_system)}</select></label>
+    ${w?`<label class="f">الحالة<select id="act">${options([["true","يعمل"],["false","موقوف"]],String(w.active))}</select></label>`:""}</div>
+    <h3>الأقسام</h3><div class="btns" style="gap:16px">${chk('id="allD"',"<b>كل الأقسام</b>",WDEPTS.every(d=>mine.includes(d)))}${DEPTS.map(d=>chk(`data-d="${d}"`,d,mine.includes(d))).join("")}</div>
+    ${prices?`<h3>قائمة أسعار الأجور الخاصة به</h3><p class="sub">القص والخياطة: سعر القطعة لكل مكون. التطريز: سعر "ألف غرزة". الكي والتغليف: سعر "طقم"</p><div class="lines" id="rates"></div><div><button type="button" class="btn sm" id="addRate">+ سعر</button></div>
+    <datalist id="rateItems">${[...new Set([...CUT_PARTS,...PIECES,"ألف غرزة","طقم"])].map(p=>`<option value="${p}">`).join("")}</datalist>`:""}
+    <label class="f">ملاحظات<input id="notes" value="${esc(w&&w.notes||"")}"></label>${foot()}`,true);
+  const g=s=>m.querySelector(s),ds=()=>[...m.querySelectorAll("[data-d]")],box=g("#rates");
+  const fixed={"تطريز":"ألف غرزة","كي":"طقم","تغليف":"طقم"};
+  const addRate=(r={})=>{const el=document.createElement("div");el.className="period-box grid2";
+    el.innerHTML=`<label class="f">القسم<select class="rd">${options(WDEPTS.map(d=>[d,d]),r.dept||ds().find(c=>c.checked&&WDEPTS.includes(c.dataset.d))?.dataset.d)}</select></label>
+      <label class="f">المكون / العملية<input class="ri" list="rateItems" value="${esc(r.item||"")}"></label><label class="f">السعر<input class="rr" type="number" min="0" step="any" dir="ltr" value="${r.rate==null?"":+r.rate}"></label>
+      <div style="align-self:end"><button type="button" class="btn sm danger">حذف</button></div>`;
+    const d=el.querySelector(".rd"),i=el.querySelector(".ri"),fix=()=>{if(fixed[d.value])i.value=fixed[d.value];else if(Object.values(fixed).includes(i.value))i.value="";i.readOnly=!!fixed[d.value]};
+    d.onchange=fix;fix();el.querySelector("button").onclick=()=>el.remove();box.appendChild(el)};
+  if(prices){C.rates.filter(r=>w&&r.worker_id===w.id).forEach(addRate);g("#addRate").onclick=()=>addRate()}
+  g("#allD").onchange=()=>ds().forEach(c=>{if(WDEPTS.includes(c.dataset.d))c.checked=g("#allD").checked});
+  let savedId=w&&w.id;
+  onSaveClick(m,async()=>{
+    const name=g("#n").value.trim(),departments=ds().filter(c=>c.checked).map(c=>c.dataset.d);
+    if(!name)throw new Error("اكتب الاسم");if(!departments.length)throw new Error("اختر قسماً واحداً على الأقل");
+    const rates=prices?[...box.children].map(el=>({dept:el.querySelector(".rd").value,item:el.querySelector(".ri").value.trim(),rate:el.querySelector(".rr").value})).filter(r=>r.item||r.rate!=="").map(r=>{if(!r.item||r.rate==="")throw new Error("أكمل المكون والسعر");return {...r,rate:+r.rate}}):null;
+    const row={name,phone:g("#ph").value.trim()||null,department:departments[0],departments,pay_system:g("#pay").value,notes:g("#notes").value.trim()||null,...(w?{active:g("#act").value==="true"}:{})};
+    // لا يتكرر الصنايعي لو فشل حفظ الأسعار وأعيد الضغط
+    if(savedId)await saveRow("workers",savedId,row);else savedId=(await q(sb.from("workers").insert(row).select("id")))[0].id;
+    if(rates)await q(sb.rpc("set_worker_rates",{p_worker:savedId,p_rates:rates}))});
+}
 // type = worker أو workshop
 const moneyForm=(type,id)=>formModal("حساب "+(type==="worker"?wkName(id):"ورشة "+wsName(id)),[{k:"kind",label:"نوع الحركة",type:"select",req:1,opts:Object.entries(MONEY).filter(([k])=>MANUAL.includes(k))},{k:"amount",label:"المبلغ",type:"number",req:1},{k:"date",label:"التاريخ",type:"date",req:1,def:today()},{k:"notes",label:"ملاحظات",type:"textarea"}],null,
   async o=>{if(!(o.amount>0))throw new Error("المبلغ يجب أن يكون أكبر من صفر");await saveRow("staff_money",null,{...o,[type+"_id"]:id})});
@@ -1076,15 +1195,15 @@ function transferForm(){
 /* ----- المبيعات: المنتج التام والعملاء والفواتير والأرباح ----- */
 const CKIND={wholesale:"عميل جملة / تاجر",retail:"عميل قطاعي / أونلاين"};
 const STYPE={wholesale:"جملة",retail:"قطاعي"};
-const goods=()=>all(()=>sb.from("v_goods").select("*").order("code"));
+const goods=async()=>{const g=await all(()=>sb.from("v_goods").select("*").order("code"));const order=newestFirst(g.map(x=>x.id));return g.sort((a,b)=>order.indexOf(a.id)-order.indexOf(b.id))};
 const margin=(p,c)=>p&&c!=null?`<div class="sub ${p-c<0?"neg":"pos"}">ربح ${money(p-c)} (${nf((p-c)/p*100,1)}%)</div>`:"";
 
 V.goods=async()=>{const g=await goods();cache.goods=g;const adm=sp("cost"),ed=can("goods","e"),acts=adm||ed;
-  const rows=g.map(x=>`<tr><td><b class="num">${esc(x.code)}</b> <span class="muted">${esc(x.name||"")}</span></td><td class="num">${x.qty}</td>
+  const rows=g.map(x=>`<tr data-key="${esc([x.code,x.name,embOf(x.id),saleOf(x.id)].join(" ").toLowerCase())}"><td><b class="num">${esc(x.code)}</b> <span class="muted">${esc(x.name||"")}</span></td><td class="num">${esc(embOf(x.id)||"—")}</td><td class="num">${esc(saleOf(x.id)||"—")}</td><td class="num">${x.qty}</td>
     ${adm?`<td class="amt">${x.cost==null?"—":money(x.cost)}</td>`:""}<td class="amt">${money(x.wholesale)}${adm?margin(+x.wholesale,x.cost):""}</td><td class="amt">${money(x.retail)}${adm?margin(+x.retail,x.cost):""}</td>
-    ${adm?`<td class="amt">${money(x.qty*(x.cost||0))}</td>`:""}${acts?`<td><div class="btns">${ed?btn("setPrices",x.id,"الأسعار"):""}${adm?btn("costInfo",x.id,"تفاصيل التكلفة"):""}</div></td>`:""}</tr>`);
+    ${adm?`<td class="amt">${money(x.qty*(x.cost||0))}</td>`:""}<td><div class="btns">${btn("goodsSticker",x.id,"ستيكر")}${ed?btn("saleCode",x.id,"كود البيع")+btn("setPrices",x.id,"الأسعار"):""}${adm?btn("costInfo",x.id,"تفاصيل التكلفة"):""}</div></td></tr>`);
   return `${sechead("مخزن المنتج التام",adm?"التكلفة بالمتوسط المتحرك: الأطقم الباقية مع كل تشغيلة جديدة":"الأطقم الجاهزة للبيع وأسعارها")}
-  ${table(["كود الصنف","الأطقم المتاحة",...(adm?[["تكلفة الطقم","amt"]]:[]),["سعر الجملة","amt"],["سعر القطاعي","amt"],...(adm?[["قيمة الرصيد بالتكلفة","amt"]]:[]),...(acts?[""]:[])],rows)}`};
+  <div class="stock">${searchBox("ابحث بكود الصنف أو كود التطريز أو كود البيع")}${table(["كود الصنف","كود التطريز","كود البيع","الأطقم المتاحة",...(adm?[["تكلفة الطقم","amt"]]:[]),["سعر الجملة","amt"],["سعر القطاعي","amt"],...(adm?[["قيمة الرصيد بالتكلفة","amt"]]:[]),""],rows)}</div>`};
 const priceForm=id=>{const x=cache.goods.find(g=>g.id===id);
   formModal(`أسعار بيع صنف ${x.code} — ${sp("cost")?"تكلفة الطقم "+(x.cost==null?"غير محسوبة":nf(x.cost,2)):""}`,[{k:"w",label:"سعر بيع الجملة",type:"number",req:1},{k:"r",label:"سعر بيع القطاعي",type:"number",req:1}],{w:+x.wholesale,r:+x.retail},
     o=>q(sb.rpc("set_prices",{p_product:id,p_wholesale:o.w,p_retail:o.r})))};
@@ -1134,7 +1253,7 @@ async function saleForm(){
     g("#cbal").innerHTML=c.id?"رصيده الحالي: "+money(c.balance):"";
     g("#total").innerHTML=`<div>الإجمالي: <b>${money(total)}</b>. المدفوع: ${money(paid)}. الباقي على الفاتورة: <b>${money(total-paid)}</b>${c.id?`. رصيد العميل بعدها: <b>${money(+c.balance+total-paid)}</b>`:""}</div>`;
     return {total,paid}};
-  const addCode=code=>{const x=g_.find(i=>i.code.toLowerCase()===code.trim().toLowerCase());if(!x)return;
+  const addCode=code=>{const c=code.trim().toLowerCase(),x=g_.find(i=>i.code.toLowerCase()===c)||g_.find(i=>c&&saleOf(i.id).toLowerCase()===c);if(!x)return;
     g("#find").value="";const dup=[...box.children].find(el=>el.dataset.id===x.id);
     if(dup){const i=dup.querySelector(".qty");i.value=+i.value+1;return sum()}
     const el=document.createElement("div");el.className="period-box grid2";el.dataset.id=x.id;
@@ -1205,8 +1324,179 @@ V.pnl=async()=>{S.from=S.from||today().slice(0,8)+"01";S.to=S.to||today();
     ...p.expenses.map(e=>row("ناقص: "+esc(e.category),-e.amount)),...(+p.staff_extra?[row("ناقص: يوميات ومكافآت مسجلة للصنايعية",-p.staff_extra)]:[]),
     row("إجمالي المصاريف والرواتب",-(+p.expenses_total+ +p.staff_extra)),row("<b>صافي الربح النهائي</b>",+p.net)])}</div>`};
 
+/* ---------- ملصقات الباركود وإيصالات الحركة ---------- */
+// Code 128 (المجموعة B): حروف إنجليزية وأرقام ورموز
+const C128=("212222 222122 222221 121223 121322 131222 122213 122312 132212 221213 221312 231212 112232 122132 122231 113222 123122 123221 223211 221132 "+
+"221231 213212 223112 312131 311222 321122 321221 312212 322112 322211 212123 212321 232121 111323 131123 131321 112313 132113 132311 211313 "+
+"231113 231311 112133 112331 132131 113123 113321 133121 313121 211331 231131 213113 213311 213131 311123 311321 331121 312113 312311 332111 "+
+"314111 221411 431111 111224 111422 121124 121421 141122 141221 112214 112412 122114 122411 142112 142211 241211 221114 413111 241112 134111 "+
+"111242 121142 121241 114212 124112 124211 411212 421112 421211 212141 214121 412121 111143 111341 131141 114113 114311 411113 411311 113141 "+
+"114131 311141 411131 211412 211214 211232 2331112").split(" ");
+function barcode(text){
+  if(!/^[\x20-\x7e]+$/.test(text))return "";
+  const v=[104,...[...text].map(c=>c.charCodeAt(0)-32)];
+  v.push(v.reduce((a,x,i)=>a+x*(i||1),0)%103,106);
+  let x=10,d="";
+  for(const k of v)[...C128[k]].forEach((w,i)=>{if(i%2===0)d+=`M${x} 0h${w}v40h-${w}z`;x+=+w});
+  return `<svg viewBox="0 0 ${x+10} 40" preserveAspectRatio="none" shape-rendering="crispEdges" role="img" aria-label="باركود ${esc(text)}" data-bars="${v.join(",")}"><path d="${d}" fill="#000"/></svg>`}
+const dTxt=s=>String(s||today()).slice(0,10).split("-").reverse().join("/");
+const me=()=>S.profile.full_name||S.profile.username;
+function printOut(html,page){
+  let r=$("#printRoot");if(!r){r=document.createElement("div");r.id="printRoot";document.body.appendChild(r)}
+  r.innerHTML=html;const st=document.createElement("style");st.textContent=page;document.head.appendChild(st);document.body.classList.add("printing");
+  const done=()=>{document.body.classList.remove("printing");st.remove();r.innerHTML="";window.removeEventListener("afterprint",done)};
+  window.addEventListener("afterprint",done);window.print()}
+
+// items: [{pid, piece, qty, stage, who, date}]
+function stickerDialog(items){
+  const first=items[0],pid=first.pid,p=prod(pid),fin=first.stage==="finished",keep=fin&&can("goods","e");
+  const m=modal(`${head("ستيكر باركود — صنف "+esc(p.code))}
+    <div class="grid2"><label class="f">${fin?"كود الباركود النهائي / كود البيع":"كود الباركود"}<input id="bc" dir="ltr" value="${esc((fin&&saleOf(pid))||p.code)}"></label>
+    <label class="f">كود التطريز (اختياري)<input id="ec" value="${esc(embOf(pid))}"></label></div>
+    ${keep?`<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="keep" style="width:auto">احفظ هذا الكود ككود بيع للصنف</label>`:""}
+    <div class="lines">${items.map((x,i)=>`<div class="period-box grid2" data-i="${i}"><div><b>${esc(x.piece)}</b><div class="sub">${STAGE_NAME[x.stage]}</div></div>
+      <label class="f">الكمية داخل الربطة<input class="qty" type="number" min="0" step="1" dir="ltr" value="${x.qty}"></label>
+      <label class="f">عدد الملصقات<input class="copies" type="number" min="0" max="200" step="1" dir="ltr" value="1"></label></div>`).join("")}</div>
+    <div class="preview" id="pv"></div><p class="sub" id="bcNote"></p>
+    <div class="btns"><button class="btn primary" id="go">طباعة (مقاس 50×30 مم)</button><button class="btn" data-close>إغلاق</button></div>`,true);
+  const g=s=>m.querySelector(s);
+  const one=(x,qty)=>{const code=g("#bc").value.trim(),emb=g("#ec").value.trim();
+    return `<div class="label">${barcode(code)}<div class="code">${esc(code)}</div>
+      <div><b>${esc(x.piece)}</b>، العدد ${qty}${code!==p.code?`، صنف ${esc(p.code)}`:""}${emb?`، تطريز ${esc(emb)}`:""}</div>
+      <div>${STAGE_NAME[x.stage]} ${dTxt(x.date)}${x.who?"، "+esc(x.who):""}</div></div>`};
+  const rows=()=>[...m.querySelectorAll("[data-i]")].map(el=>({x:items[+el.dataset.i],qty:+el.querySelector(".qty").value||0,copies:Math.min(200,Math.max(0,Math.floor(+el.querySelector(".copies").value||0)))}));
+  const show=()=>{const r=rows()[0];g("#pv").innerHTML=one(r.x,r.qty);
+    g("#bcNote").textContent=barcode(g("#bc").value.trim())?"":"الباركود لا يقبل الحروف العربية: اكتب الكود بأرقام أو حروف إنجليزية"};
+  m.addEventListener("input",show);show();
+  g("#go").onclick=async()=>{try{
+    const code=g("#bc").value.trim();if(!barcode(code))return toast("اكتب كوداً بأرقام أو حروف إنجليزية",1);
+    const html=rows().map(r=>one(r.x,r.qty).repeat(r.copies)).join("");if(!html)return toast("حدد عدد الملصقات",1);
+    printOut(html,"@page{size:50mm 30mm;margin:0}");
+    if(keep&&g("#keep").checked){await q(sb.rpc("set_sale_code",{p_product:pid,p_code:code}));toast("حُفظ كود البيع");await draw()}
+  }catch(e){toast(errMsg(e),1)}};
+}
+
+// d: {title, no, date, pid, from, to, heads, rows}
+function voucherDialog(d){
+  const p=d.pid?prod(d.pid):null;
+  const body=`<div class="voucher"><h2>مصنع المفروشات</h2><div style="text-align:center"><b>${esc(d.title)}</b></div>
+    <p>رقم الحركة: <b>${esc(d.no)}</b><br>التاريخ: ${dTxt(d.date)}${p?`<br>كود الصنف: <b>${esc(p.code)}</b> ${esc(p.name||"")}${embOf(d.pid)?`<br>كود التطريز: ${esc(embOf(d.pid))}`:""}`:""}</p>
+    <table><thead><tr>${d.heads.map(h=>`<th>${h}</th>`).join("")}</tr></thead><tbody>${d.rows.map(r=>`<tr>${r.map(c=>`<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>
+    <div class="sign"><div>المُسلِّم: ${esc(d.from)}</div><div>المُستلِم: ${esc(d.to)}</div></div></div>`;
+  const m=modal(`${head("إيصال حركة")}<div class="panel">${body}</div><div class="btns"><select id="paper" aria-label="مقاس الورق" style="width:auto"><option value="80">حراري 80 مم</option><option value="A5">A5</option></select><button class="btn primary" id="go">طباعة</button><button class="btn" data-close>إغلاق</button></div>`);
+  m.querySelector("#go").onclick=()=>printOut(body,m.querySelector("#paper").value==="A5"?"@page{size:A5;margin:10mm}":"@page{size:80mm auto;margin:3mm}");
+}
+
+const partyOf=(j,l)=>j.kind==="fin"?wkName(j.fin.packer_id):j.kind!=="sew"?wkName(j.worker_id):j.workshop_id?wsName(j.workshop_id):[...new Set((l?[l]:j.lines).map(x=>wkName(x.worker_id)))].join("، ");
+const OUT_STAGE={cut:"cut",emb:"embroidered",sew:"sewn",fin:"finished"};
+const sumRows=list=>Object.entries(list.reduce((a,x)=>{a[x.piece]=(a[x.piece]||0)+x.qty;return a},{}));
+// حركة استلام من أمر شغل: إيصال وملصقات
+function receiptMove(j,date,list){const rows=sumRows(list),who=partyOf(j);
+  return {voucher:{title:"إيصال استلام — "+JOBS[j.kind],no:j.no+" / استلام "+dTxt(date),date,pid:j.product_id,from:who,to:me(),heads:["المكون","العدد المستلم"],rows},
+    stickers:rows.map(([piece,qty])=>({pid:j.product_id,piece,qty,stage:OUT_STAGE[j.kind],who,date}))}}
+function issueMove(j,mats){const who=partyOf(j);
+  const rows=[...(j.kind==="cut"?[]:sumRows(j.lines.map(l=>({piece:l.piece+(l.embroidered?" (مطرز)":""),qty:l.qty})))),
+    ...mats.map(x=>{const mt=byId(C.materials,x.material_id);return [matLabel(mt),nf(x.qty,3)+" "+(mt.unit||"")]})];
+  return rows.length?{voucher:{title:"إيصال تسليم — "+JOBS[j.kind],no:j.no+" / تسليم",date:j.date,pid:j.product_id,from:me(),to:who,heads:["المسلَّم","الكمية"],rows}}:null}
+let moves=[];
+function movesDialog(title,list){
+  moves=list.filter(Boolean);
+  if(!moves.length)return toast("لا توجد حركة للطباعة",1);
+  modal(`${head(title)}<div class="lines">${moves.map((x,i)=>`<div class="period-box btns" style="justify-content:space-between"><div><b>${esc(x.voucher.title)}</b><div class="sub">${esc(x.voucher.no)}</div></div><div class="btns">${btn("moveVoucher",i,"إيصال")}${x.stickers?btn("moveSticker",i,"ستيكر باركود","primary"):""}</div></div>`).join("")}</div>`)}
+const afterMove=mv=>movesDialog("تم الحفظ — اطبع الآن",[mv]);
+async function printJob(id){
+  const [j]=await loadJobs(x=>x.eq("id",id));if(!j)return;
+  const mats=await q(sb.from("v_job_materials").select("*").eq("job_id",id));
+  const list=[];
+  if(j.kind==="fin"){
+    list.push(issueMove(j,mats));
+    const r=receiptMove(j,j.date,[{piece:"طقم",qty:j.fin.sets}]);list.push(r);
+  }else{
+    list.push(issueMove(j,mats));
+    if(isLines(j)){for(const d of [...new Set(j.lines.map(l=>l.done_date))].sort().reverse())list.push(receiptMove(j,d,j.lines.filter(l=>l.done_date===d)))}
+    else{const got=j.lines.filter(l=>l.done_qty>0).map(l=>({piece:l.piece+(l.embroidered?" (مطرز)":""),qty:l.done_qty}));
+      if(got.length){const r=receiptMove(j,j.lines.map(l=>l.done_date||"").sort().pop(),got);r.voucher.title+=" (إجمالي المستلم)";list.push(r)}}
+  }
+  movesDialog("طباعة — "+JOBS[j.kind]+" رقم "+j.no,list);
+}
+async function issueVoucher(id){
+  const [h,items]=await Promise.all([q(sb.from("issues").select("*").eq("id",id).maybeSingle()),q(sb.from("issue_items").select("*").eq("issue_id",id))]);
+  voucherDialog({title:"إيصال تسليم خامات لورشة",no:h.no||id.slice(0,8),date:h.date,from:me(),to:wsName(h.workshop_id),heads:["الخامة","الكمية"],
+    rows:items.map(x=>{const mt=byId(C.materials,x.material_id);return [matLabel(mt),nf(x.qty,3)+" "+(mt.unit||"")]})});
+}
+const saleCodeForm=id=>formModal("كود البيع — صنف "+prod(id).code,[{k:"code",label:"كود الباركود النهائي / كود البيع",hint:"أي كود تريده. اتركه فارغاً لاستخدام كود الصنف"}],{code:saleOf(id)},o=>q(sb.rpc("set_sale_code",{p_product:id,p_code:o.code||""})));
+
+/* ---------- اعتماد الإنتاج والتسعير المفقود ---------- */
+async function submitted(kind,job,payload){
+  await q(sb.rpc("submit_production",{p_kind:kind,p_job:job,p_payload:payload}));
+  return ()=>toast("سُجل الإنتاج وينتظر الاعتماد")}
+V.approvals=async()=>{
+  const ids=[...new Set(C.pending.map(r=>r.job_id).filter(Boolean))];
+  if(ids.length)await loadJobs(x=>x.in("id",ids));
+  const rows=C.pending.map(r=>{const j=cache.jobs[r.job_id],pl=r.payload;let code,who,what;
+    if(r.kind==="finish"){code=pl.head.code;who=wkName(pl.head.packer_id)+(pl.head.ironer_id?"، كي: "+wkName(pl.head.ironer_id):"");what=pl.head.sets+" طقم"}
+    else{code=j?prod(j.product_id).code:"—";who=j?partyOf(j):"—";
+      what=pl.lines.map(x=>{const l=j&&j.lines.find(y=>y.id===x.id);return (x.piece||(l&&l.piece)||"قطعة")+": "+x.qty}).join("، ")}
+    return `<tr><td>${dStr(pl.date||(pl.head&&pl.head.date)||r.created_at)}</td><td>${r.kind==="finish"?JOBS.fin:j?JOBS[j.kind]+" "+j.no:"—"}</td><td class="num">${esc(code)}</td><td class="wrap">${esc(who)}</td><td class="wrap">${esc(what)}</td><td>${esc(r.by_name||"")}</td>
+      <td>${r.can_decide?`<div class="btns">${btn("approveP",r.id,"اعتماد","primary")}${btn("rejectP",r.id,"رفض","danger")}</div>`:`<span class="chip warn">بانتظار الاعتماد</span>`}</td></tr>`});
+  return `${sechead("اعتماد الإنتاج","الإنتاج المعلق لا يدخل المخزن ولا حساب الصنايعي قبل اعتماده")}
+  ${table(["التاريخ","الأمر","كود الصنف","الصنايعي","الإنتاج","سجله",""],rows)}
+  ${sp("wages")?`<h3>إنتاج بدون تسعير</h3>${table(["الصنايعي","القسم","المكون / العملية","العدد","أوامر رقم",""],C.unpriced.map((u,i)=>`<tr><td><b>${esc(u.worker_id?wkName(u.worker_id):"ورشة "+wsName(u.workshop_id))}</b></td><td>${u.dept}</td><td>${esc(u.item)}</td><td class="num">${u.qty}</td><td class="num">${esc(u.jobs)}</td><td>${btn("setUnpriced",i,"أدخل السعر","primary")}</td></tr>`))}`:""}`};
+const unpricedForm=i=>{const u=C.unpriced[+i];formModal(`سعر ${u.item} — ${u.worker_id?wkName(u.worker_id):wsName(u.workshop_id)}`,[{k:"r",label:u.dept==="تطريز"?"سعر الألف غرزة":"السعر",type:"number",req:1,hint:"يطبق على الإنتاج غير المسعر"+(u.worker_id?" ويُحفظ في ملف الصنايعي":"")}],null,
+  o=>q(sb.rpc("price_unpriced",{p_worker:u.worker_id,p_workshop:u.workshop_id,p_dept:u.dept,p_item:u.item,p_rate:o.r})))};
+
+/* ---------- تصفية وقبض الصنايعية ---------- */
+V.payroll=async()=>{
+  const back=n=>{const d=new Date();d.setDate(d.getDate()-n);return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`};
+  S.pFrom=S.pFrom||back(6);S.pTo=S.pTo||today();
+  let body="";cache.pay=null;
+  if(C.workers.some(w=>w.id===S.pWorker))body=await payrollBody(S.pWorker,S.pFrom,S.pTo);
+  return `${sechead("تصفية وقبض الصنايعية","الإنتاج المعتمد خلال الفترة، ناقص السلف والدفعات")}
+  <div class="filters"><label class="f">الصنايعي<select id="prW"><option value="">— اختر —</option>${options(C.workers.map(w=>[w.id,w.name]),S.pWorker)}</select></label>
+  <label class="f">من<input type="date" id="prFrom" value="${S.pFrom}"></label><label class="f">إلى<input type="date" id="prTo" value="${S.pTo}"></label><button class="btn primary" data-act="payShow">عرض</button></div>${body}`};
+async function payrollBody(id,from,to){
+  const [earn,mon,jobs]=await Promise.all([all(()=>sb.from("job_earnings").select("*").eq("worker_id",id).order("no")),all(()=>sb.from("staff_money").select("*").eq("worker_id",id).order("date").order("id")),loadJobs(x=>x)]);
+  const inP=d=>d>=from&&d<=to,sum=l=>r2(l.reduce((a,x)=>a+ +x.amount,0));
+  const work=earn.filter(e=>inP(e.date)&&+e.amount).sort((a,b)=>a.date.localeCompare(b.date)||a.no-b.no);
+  const detail=e=>{const j=jobs.find(x=>x.id===e.job_id);if(!j)return "";
+    if(j.kind==="fin")return j.fin.sets+" طقم";
+    const ls=j.lines.filter(l=>isLines(j)?l.done_date===e.date:j.kind!=="sew"||l.worker_id===id);
+    return sumRows(ls.map(l=>({piece:l.piece,qty:l.done_qty}))).map(([p,n])=>p+": "+n).join("، ")};
+  const kind=k=>mon.filter(x=>x.kind===k);
+  const extra=kind("earning").filter(x=>inP(x.date)),cut=kind("deduction").filter(x=>inP(x.date)),paid=[...kind("advance"),...kind("payment")].filter(x=>inP(x.date));
+  // المستحق فعلاً: كل ما استحق حتى نهاية الفترة ناقص كل ما صُرف له، فلا يُصرف شيء مرتين
+  const net=r2(sum(earn.filter(e=>e.date<=to))+sum(kind("earning").filter(x=>x.date<=to))-sum(kind("deduction").filter(x=>x.date<=to))-sum(kind("advance"))-sum(kind("payment")));
+  const totals=[["إنتاج الفترة",sum(work)],["مكافآت ويوميات",sum(extra)],["خصومات",-sum(cut)],["سلف ودفعات خلال الفترة",-sum(paid)]];
+  const carried=r2(net-totals.reduce((a,x)=>a+x[1],0));totals.push(["رصيد مرحل من خارج الفترة",carried]);
+  const rows=work.map(e=>[dTxt(e.date),JOBS[e.kind]+" "+e.no,prod(e.product_id).code,detail(e),nf(e.amount,2)]);
+  const moneyRows=[...extra,...cut,...paid].map(x=>[dTxt(x.date),MONEY[x.kind],x.notes||"",nf(x.amount,2)]);
+  cache.pay={id,from,to,net,rows,moneyRows,totals};
+  return `<h3>تفصيل الإنتاج</h3>${table(["التاريخ","الأمر","كود الصنف","الإنتاج",["القيمة","amt"]],rows.map(r=>`<tr><td class="num">${r[0]}</td><td>${r[1]}</td><td class="num">${esc(r[2])}</td><td class="wrap">${esc(r[3])}</td><td class="amt num">${r[4]}</td></tr>`))}
+  <h3>السلف والدفعات والتسويات</h3>${table(["التاريخ","النوع","البيان",["المبلغ","amt"]],moneyRows.map(r=>`<tr><td class="num">${r[0]}</td><td>${r[1]}</td><td class="wrap">${esc(r[2])}</td><td class="amt num">${r[3]}</td></tr>`))}
+  <div class="figures">${totals.map(([l,v])=>`<div><span>${l}</span><b>${money(v)}</b></div>`).join("")}<div><span>صافي القبض المستحق</span><b class="${net<0?"neg":""}">${money(net)}</b></div></div>
+  <div class="btns">${net>0?`<button class="btn primary" data-act="paySettle">صرف وتصفية الحساب</button>`:""}<button class="btn" data-act="payPrint">طباعة إيصال القبض</button></div>`}
+function payReceipt(p,paidNow){
+  const tbl=(h,r)=>r.length?`<table><thead><tr>${h.map(x=>`<th>${x}</th>`).join("")}</tr></thead><tbody>${r.map(x=>`<tr>${x.map(c=>`<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>`:"";
+  return `<div class="voucher"><h2>مصنع المفروشات</h2><div style="text-align:center"><b>إيصال قبض</b></div><p>الاسم: <b>${esc(wkName(p.id))}</b><br>الفترة من ${dTxt(p.from)} إلى ${dTxt(p.to)}${paidNow?`<br>تاريخ الصرف: ${dTxt(today())}`:""}</p>
+  ${tbl(["التاريخ","الأمر","الصنف","الإنتاج","القيمة"],p.rows)}${tbl(["التاريخ","النوع","البيان","المبلغ"],p.moneyRows)}${tbl(["الإجماليات","ج.م"],[...p.totals.map(([l,v])=>[l,nf(v,2)]),[paidNow?"المبلغ المصروف":"صافي المستحق",nf(p.net,2)]])}
+  <div class="sign"><div>المحاسب: ${esc(me())}</div><div>توقيع المستلم: ${esc(wkName(p.id))}</div></div></div>`}
+function payPrintDialog(body){const m=modal(`${head("إيصال القبض")}<div class="panel">${body}</div><div class="btns"><button class="btn primary" id="go">طباعة A5</button><button class="btn" data-close>إغلاق</button></div>`,true);
+  m.querySelector("#go").onclick=()=>printOut(body,"@page{size:A5;margin:8mm}")}
+function paySettle(){const p=cache.pay,safes=safeOptions();
+  if(!safes.length)return toast("لا توجد خزنة مخصصة لك",1);
+  const m=modal(`${head("صرف وتصفية — "+esc(wkName(p.id)))}<p>صافي القبض: <b>${money(p.net)}</b></p><label class="f">الخزنة<select id="safe">${options(safes)}</select></label>${foot("تأكيد الصرف")}`);
+  const receipt=payReceipt(p,true);
+  onSaveClick(m,async()=>{await q(sb.rpc("cash_voucher",{p_safe:m.querySelector("#safe").value,p_kind:"payment",p_party:"worker",p_party_id:p.id,p_amount:p.net,p_date:today(),p_descr:`تصفية من ${dTxt(p.from)} إلى ${dTxt(p.to)}`,p_category:null,p_staff_kind:"payment"}));
+    return ()=>payPrintDialog(receipt)})}
+
 /* ---------- actions ---------- */
 const A={
+  approveP:id=>confirmBox("اعتماد الإنتاج؟","سيدخل المخزن ويُحسب أجره للصنايعي.",()=>q(sb.rpc("decide_production",{p_id:id,p_approve:true,p_note:null}))),
+  rejectP:id=>confirmBox("رفض الإنتاج المسجل؟","لن يدخل المخزن ولا حساب الصنايعي.",()=>q(sb.rpc("decide_production",{p_id:id,p_approve:false,p_note:null}))),
+  setUnpriced:unpricedForm,payShow:()=>{S.pWorker=$("#prW").value;S.pFrom=$("#prFrom").value;S.pTo=$("#prTo").value;return draw()},paySettle,payPrint:()=>payPrintDialog(payReceipt(cache.pay,false)),
+  printJob,moveVoucher:i=>voucherDialog(moves[+i].voucher),moveSticker:i=>stickerDialog(moves[+i].stickers),issueVoucher,saleCode:saleCodeForm,
+  goodsSticker:id=>{const x=cache.goods.find(g=>g.id===id);stickerDialog([{pid:id,piece:x.name||"طقم",qty:1,stage:"finished"}])},
+  stockSticker:id=>{const l=cache.stock[id];stickerDialog([{pid:l.product_id,piece:l.piece,qty:l.qty,stage:l.stage}])},
   menu:()=>document.body.classList.toggle("menu-open"),
   tab:id=>{document.body.classList.remove("menu-open");S.tab=id;$("#main").innerHTML="";draw()},reload:()=>draw(),print:()=>window.print(),
   logout:async()=>{await sb.auth.signOut();location.reload()},
